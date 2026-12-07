@@ -1,4 +1,4 @@
-//! The checks of `downloads.rs`, and the strict reader they use, on broken examples: each rule must find what breaks it, so that a check that can no longer fail is noticed. The examples follow bayan-web's (bayan-web#28, `tests/unit/workflow-artifacts.test.ts`), with bayan-core's own cases added: a job without a matrix that reads the per-run outputs of a matrix job, a value that more than one run of a matrix has, guards in the form of [`GUARD_PROGRAM`], NODE_OPTIONS, inputs in another letter case, a key twice, and the steps' shells; and, since the review of bayan-core#64, the variables of [`SHELL_VARIABLES`] in any letter case, and keys whose names are not ASCII.
+//! The checks of `downloads.rs`, and the strict reader they use, on broken examples: each rule must find what breaks it, so that a check that can no longer fail is noticed. The examples follow bayan-web's (bayan-web#28, `tests/unit/workflow-artifacts.test.ts`), with bayan-core's own cases added: a job without a matrix that reads the per-run outputs of a matrix job, a value that more than one run of a matrix has, guards in the form of [`GUARD_PROGRAM`], NODE_OPTIONS, inputs in another letter case, a key twice, and the steps' shells; and, since the review of bayan-core#64, the variables of [`SHELL_VARIABLES`] in any letter case, keys whose names are not ASCII, and every refusal that had no example: each kind of matrix whose runs the checks cannot tell, an output that is not an upload step's artifact-id or names a step that its job does not have, a job without a matrix that reads one output per run, and `steps:` that is not a block of items.
 
 use super::*;
 
@@ -47,6 +47,8 @@ jobs:
     outputs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
       from-run: ${{ steps.record.outputs.artifact-id }}
+      artifact-url: ${{ steps.upload.outputs.artifact-url }}
+      from-nowhere: ${{ steps.missing.outputs.artifact-id }}
     steps:
       - run: echo build
         shell: bash
@@ -336,6 +338,36 @@ jobs:
       - uses: actions/download-artifact@SHA # v8.0.2
         with:
           artifact-ids: ${{ needs.excluding-build.outputs.one-artifact-id }}
+  not-the-id:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          PACKAGE: ${{ needs.build.outputs.artifact-url }}
+        CASE PACKAGE
+      - uses: actions/download-artifact@SHA # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-url }}
+  no-such-step:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          PACKAGE: ${{ needs.build.outputs.from-nowhere }}
+        CASE PACKAGE
+      - uses: actions/download-artifact@SHA # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.from-nowhere }}
+  per-run-without-matrix:
+    needs: matrix-build
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          PART: ${{ needs.matrix-build.outputs[format('{0}-artifact-id', matrix.part)] }}
+        CASE PART
+      - uses: actions/download-artifact@SHA # v8.0.2
+        with:
+          artifact-ids: ${{ needs.matrix-build.outputs[format('{0}-artifact-id', matrix.part)] }}
 "#;
 
 #[test]
@@ -426,11 +458,123 @@ fn finds_every_download_that_is_not_by_the_id_of_a_needed_jobs_upload_or_whose_i
             "excluding-use, step 2",
             vec!["the output one-artifact-id of the matrix job excluding-build cannot be traced to one of its runs: its matrix has exclude:".to_owned()],
         ),
+        // An output that passes on another output of the upload step than its artifact-id.
+        (
+            "not-the-id, step 2",
+            vec!["the output artifact-url of the job build is not the artifact-id output of one of its steps".to_owned()],
+        ),
+        // An output that passes on the artifact-id of a step that its job does not have.
+        (
+            "no-such-step, step 2",
+            vec!["the job build has no step missing".to_owned()],
+        ),
+        // A job without a matrix has no runs whose values could choose the outputs it reads.
+        (
+            "per-run-without-matrix, step 2",
+            vec!["${{ needs.matrix-build.outputs[format('{0}-artifact-id', matrix.part)] }} reads matrix.part, whose values this test cannot tell from its matrix".to_owned()],
+        ),
     ]
     .into_iter()
     .map(|(step, problems)| (step.to_owned(), problems))
     .collect();
     assert_eq!(downloads(&expand(EXAMPLE)), expected);
+}
+
+/// A matrix job whose matrix is the lines that replace `MATRIX`, and whose run of part one alone sets its output `one-artifact-id`, and a job without a matrix that downloads by that output.
+const MATRIX_JOB: &str = r#"name: Example
+jobs:
+  build:
+    strategy:
+      matrix:
+MATRIX
+    runs-on: ubuntu-24.04
+    outputs:
+      one-artifact-id: ${{ matrix.part == 'one' && steps.upload.outputs.artifact-id || '' }}
+    steps:
+      - id: upload
+        uses: actions/upload-artifact@SHA # v7.0.2
+        with:
+          name: part-${{ matrix.part }}
+  use:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          PART: ${{ needs.build.outputs.one-artifact-id }}
+        CASE PART
+      - uses: actions/download-artifact@SHA # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.one-artifact-id }}
+"#;
+
+#[test]
+fn finds_every_matrix_whose_runs_this_test_cannot_tell() {
+    let with_matrix = |lines: &str| downloads(&expand(&MATRIX_JOB.replace("MATRIX\n", lines)));
+    // The run of part one is the only one that sets the output, in a matrix of lists or of include: entries.
+    for lines in [
+        "        part: [one, two]\n",
+        "        include:\n          - part: one\n          - part: two\n",
+    ] {
+        assert_eq!(
+            with_matrix(lines),
+            [("use, step 2".to_owned(), Vec::new())],
+            "{lines}"
+        );
+    }
+    // Runs that this test does not model, or that it cannot see, could set the output more than once, or never.
+    for (lines, why) in [
+        (
+            "        part: [one, two]\n        include:\n          - part: three\n",
+            "its matrix has both lists and include:, whose runs this test does not model",
+        ),
+        (
+            "        part: ${{ fromJSON(vars.PARTS) }}\n",
+            "a value of its matrix comes from an expression",
+        ),
+        (
+            "        part:\n          - one\n          - ${{ vars.PART }}\n",
+            "a value of its matrix comes from an expression",
+        ),
+        (
+            "        include:\n          - part: one\n          - part: ${{ vars.PART }}\n",
+            "a value of its matrix comes from an expression",
+        ),
+        (
+            "        include: ${{ fromJSON(vars.RUNS) }}\n",
+            "its matrix's include: comes from an expression",
+        ),
+        ("", "its matrix is empty"),
+    ] {
+        assert_eq!(
+            with_matrix(lines),
+            [(
+                "use, step 2".to_owned(),
+                vec![format!(
+                    "the output one-artifact-id of the matrix job build cannot be traced to one of its runs: {why}"
+                )]
+            )],
+            "{lines}"
+        );
+    }
+}
+
+#[test]
+fn refuses_steps_that_are_not_a_block_of_items() {
+    let steps =
+        "    steps:\n      - id: upload\n        uses: actions/upload-artifact@SHA # v7.0.2\n";
+    for replacement in [
+        "    steps: []\n",
+        "    steps: ${{ fromJSON(vars.STEPS) }}\n",
+    ] {
+        assert_eq!(GUARDED.matches(steps).count(), 1);
+        let text = expand(&GUARDED.replace(steps, replacement));
+        let problem = check("scratch.yml", &text).expect_err(replacement);
+        assert_eq!(
+            problem,
+            "scratch.yml, job `build`, line 7: `steps:` must open a block of items below it; this test cannot read it",
+            "{replacement}"
+        );
+    }
 }
 
 /// A job that downloads by the ID of a needed job's upload, behind a guard that stops it unless the ID is a positive whole number.
