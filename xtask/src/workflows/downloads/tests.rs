@@ -560,11 +560,11 @@ fn finds_a_line_that_names_download_artifact_outside_a_step_it_checks() {
         check("scratch.yml", &expand(GUARDED)).unwrap().unchecked,
         Vec::<String>::new()
     );
-    // A uses: written as a block scalar, which the reader does not take as the action, while GitHub runs it as one.
-    let folded = with_download(&format!(
-        "      - uses: >-\n          actions/download-artifact@{SHA}\n        with:\n          name: package\n"
+    // A uses: written as a block scalar, which the reader does not take as the action, while GitHub runs it as one. (A folded block scalar, `>-`, the strict reader refuses outright.)
+    let literal = with_download(&format!(
+        "      - uses: |-\n          actions/download-artifact@{SHA}\n        with:\n          name: package\n"
     ));
-    let report = check("scratch.yml", &folded).unwrap();
+    let report = check("scratch.yml", &literal).unwrap();
     assert_eq!(report.downloads, Vec::new());
     assert_eq!(
         report.unchecked,
@@ -835,7 +835,25 @@ fn reads_neither_a_key_twice_nor_what_yaml_parsers_read_otherwise() {
             "an indentation indicator".to_owned(),
             inserted(&guarded, &place("job"), "    name: |2\n      a\n"),
         ),
+        (
+            "a folded uses:".to_owned(),
+            with_download(&format!(
+                "      - uses: >-\n          actions/download-artifact@{SHA}\n        with:\n          name: package\n"
+            )),
+        ),
     ];
+    // A folded block scalar, whose lines YAML joins into one: with a comment line on top, the whole guard becomes one comment, which runs nothing, while the outline reads a comment and then the `case` (the orchestrator's correction, from the security review of bayan-desktop's second-wave pull request).
+    for indicator in [">", ">-", ">+"] {
+        unreadable.push((
+            format!("a guard in a folded block scalar ({indicator})"),
+            guarded.replace(
+                "        run: |\n          case",
+                &format!(
+                    "        run: {indicator}\n          # The ID must be a number.\n          case"
+                ),
+            ),
+        ));
+    }
     for separator in ['\r', '\u{85}', '\u{2028}', '\u{2029}'] {
         unreadable.push((
             format!(
@@ -856,6 +874,13 @@ fn reads_neither_a_key_twice_nor_what_yaml_parsers_read_otherwise() {
         let problem = strict::check(text).expect_err(what);
         assert!(problem.starts_with("line "), "{what}: {problem}");
         assert!(check("scratch.yml", text).is_err(), "{what}");
+        // A folded block scalar is refused as such, not for something else on its lines.
+        if what.contains("folded") {
+            assert!(
+                problem.contains(": a folded block scalar (>"),
+                "{what}: {problem}"
+            );
+        }
     }
     // A key twice, which YAML parsers refuse or read as one of the two, while the outline would read the first.
     for (what, text) in [
