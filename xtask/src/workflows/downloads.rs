@@ -47,7 +47,7 @@ pub const GUARD_SHELL: &str =
 /// The problem of an `env:` from an expression that reaches a guard.
 pub const ENV_FROM_EXPRESSION: &str = "an env: that reaches its first step comes from an expression, whose variables this reader cannot see";
 
-/// The variables with which the guard's shell, or its program, runs other code first, or reads the script without running it: bash on Linux and macOS, and Node.js for a guard in the form of [`GUARD_PROGRAM`].
+/// The variables with which the guard's shell, or its program, runs other code first, or reads the script without running it: bash on Linux and macOS, and Node.js for a guard in the form of [`GUARD_PROGRAM`]. They are found in any letter case, because Windows, where the Node.js guards also run, reads the names of environment variables in any letter case: there an `env:` that sets `node_options` sets `NODE_OPTIONS` (the review of bayan-core#64). Comparing in ASCII's letter case is enough, because [`strict::check`] admits only ASCII letters, digits, `_` and `-` in a key's name, which leaves out the letters, such as `ſ` and `ı`, that some case tables map to ASCII ones.
 pub const SHELL_VARIABLES: [(&str, &str); 3] = [
     (
         "BASH_ENV",
@@ -527,7 +527,7 @@ fn is_block_scalar(value: &str) -> bool {
     value.starts_with(['|', '>'])
 }
 
-/// Whether any of `nodes` is, at any depth, a key `name`, apart from the inputs that a step gives its action (below `with:`) and block scalars, which reach no shell. The value of a key `- key:` that starts an item is what stands further in than the key itself; what stands at its column are the item's other keys.
+/// Whether any of `nodes` is, at any depth, a key `name` in any letter case, apart from the inputs that a step gives its action (below `with:`) and block scalars, which reach no shell. The value of a key `- key:` that starts an item is what stands further in than the key itself; what stands at its column are the item's other keys. The names that it looks for are those of [`SHELL_VARIABLES`], which Windows reads in any letter case, and `shell`, for which a match in another letter case can only refuse more.
 fn sets_key(nodes: &[Node<'_>], name: &str) -> bool {
     nodes.iter().any(|node| {
         let (text, column) = match node.text.strip_prefix("- ") {
@@ -540,7 +540,7 @@ fn sets_key(nodes: &[Node<'_>], name: &str) -> bool {
         let Some((key, value)) = split(text) else {
             return sets_key(&node.children, name);
         };
-        if key == name {
+        if key.eq_ignore_ascii_case(name) {
             return true;
         }
         let at = node
@@ -554,15 +554,15 @@ fn sets_key(nodes: &[Node<'_>], name: &str) -> bool {
     })
 }
 
-/// Whether a mapping, or anything below it, sets the key `name` ([`sets_key`]).
+/// Whether a mapping, or anything below it, sets the key `name` in any letter case ([`sets_key`]).
 fn mapping_sets_key(mapping: &[Key<'_, '_>], name: &str) -> bool {
     mapping.iter().any(|key| {
-        key.name == name
+        key.name.eq_ignore_ascii_case(name)
             || (key.name != "with" && !is_block_scalar(key.value) && sets_key(key.below, name))
     })
 }
 
-/// What can keep a job's first step, its guard, from stopping the job, apart from GitHub skipping the job: `continue-on-error:` on the job lets a run pass although the job failed; an `if:` of the step's own can skip it, and its `continue-on-error:` lets the job go on after it failed; a `shell:` of its own, or the job's or the workflow's `defaults: run: shell:`, can run something else than its script; and a variable of [`SHELL_VARIABLES`] in an `env:` that reaches it (the workflow's, or any in the job but an action's inputs: its own, its steps', its container's) makes bash or Node.js run other code first, or bash read the script without running it. An `env:` that reaches it and comes from an expression (the workflow's, the job's, the step's or the container's) hides its variables from this reader.
+/// What can keep a job's first step, its guard, from stopping the job, apart from GitHub skipping the job: `continue-on-error:` on the job lets a run pass although the job failed; an `if:` of the step's own can skip it, and its `continue-on-error:` lets the job go on after it failed; a `shell:` of its own, or the job's or the workflow's `defaults: run: shell:`, can run something else than its script; and a variable of [`SHELL_VARIABLES`], in any letter case, in an `env:` that reaches it (the workflow's, or any in the job but an action's inputs: its own, its steps', its container's) makes bash or Node.js run other code first, or bash read the script without running it. An `env:` that reaches it and comes from an expression (the workflow's, the job's, the step's or the container's) hides its variables from this reader.
 fn guard_problems(
     context: &str,
     workflow: &[Key<'_, '_>],
@@ -593,7 +593,11 @@ fn guard_problems(
         _ => Vec::new(),
     };
     for (variable, _) in SHELL_VARIABLES {
-        if get(&workflow_variables, variable).is_some() || mapping_sets_key(job, variable) {
+        if workflow_variables
+            .iter()
+            .any(|key| key.name.eq_ignore_ascii_case(variable))
+            || mapping_sets_key(job, variable)
+        {
             problems.push(shell_variable_set(variable));
         }
     }

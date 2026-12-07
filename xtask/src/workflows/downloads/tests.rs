@@ -1,4 +1,4 @@
-//! The checks of `downloads.rs`, and the strict reader they use, on broken examples: each rule must find what breaks it, so that a check that can no longer fail is noticed. The examples follow bayan-web's (bayan-web#28, `tests/unit/workflow-artifacts.test.ts`), with bayan-core's own cases added: a job without a matrix that reads the per-run outputs of a matrix job, a value that more than one run of a matrix has, guards in the form of [`GUARD_PROGRAM`], NODE_OPTIONS, inputs in another letter case, a key twice, and the steps' shells.
+//! The checks of `downloads.rs`, and the strict reader they use, on broken examples: each rule must find what breaks it, so that a check that can no longer fail is noticed. The examples follow bayan-web's (bayan-web#28, `tests/unit/workflow-artifacts.test.ts`), with bayan-core's own cases added: a job without a matrix that reads the per-run outputs of a matrix job, a value that more than one run of a matrix has, guards in the form of [`GUARD_PROGRAM`], NODE_OPTIONS, inputs in another letter case, a key twice, and the steps' shells; and, since the review of bayan-core#64, the variables of [`SHELL_VARIABLES`] in any letter case, and keys whose names are not ASCII.
 
 use super::*;
 
@@ -650,6 +650,37 @@ fn finds_every_way_to_keep_a_guard_from_stopping_its_job() {
             "env:\n  NODE_OPTIONS: --require /etc/hostname\n",
             shell_variable_set("NODE_OPTIONS"),
         ),
+        // Windows reads the names of environment variables in any letter case, and the Node.js guards also run there (the review of bayan-core#64): with this value, the guard's command passes an empty ID.
+        (
+            "job",
+            "    env:\n      node_options: --import=data:text/javascript,process.exit(0)\n",
+            shell_variable_set("NODE_OPTIONS"),
+        ),
+        (
+            "env",
+            "          Node_Options: --require /etc/hostname\n",
+            shell_variable_set("NODE_OPTIONS"),
+        ),
+        (
+            "workflow",
+            "env:\n  bash_env: /etc/hostname\n",
+            shell_variable_set("BASH_ENV"),
+        ),
+        (
+            "job",
+            "    container:\n      image: ubuntu:24.04\n      env:\n        Bash_Env: /etc/hostname\n",
+            shell_variable_set("BASH_ENV"),
+        ),
+        (
+            "env",
+            "          shellopts: noexec\n",
+            shell_variable_set("SHELLOPTS"),
+        ),
+        (
+            "workflow",
+            "env:\n  ShellOpts: noexec\n",
+            shell_variable_set("SHELLOPTS"),
+        ),
         (
             "job",
             "    env: ${{ fromJSON(vars.ENVIRONMENT) }}\n",
@@ -669,14 +700,17 @@ fn finds_every_way_to_keep_a_guard_from_stopping_its_job() {
             "{lines}"
         );
     }
-    // Settings that change nothing in how the guard runs: other variables and defaults, and an action's inputs, which reach no shell.
+    // Settings that change nothing in how the guard runs: other variables (also those whose names hold one of the three) and defaults, and an action's inputs, which reach no shell.
     let mut harmless = expand(GUARDED);
     for (after, lines) in [
         (
             place("workflow"),
             "env:\n  OTHER: value\ndefaults:\n  run:\n    working-directory: src\n",
         ),
-        (place("job"), "    env:\n      OTHER: value\n"),
+        (
+            place("job"),
+            "    env:\n      OTHER: value\n      MY_NODE_OPTIONS: value\n      BASH_ENV_FILE: value\n",
+        ),
         (
             "        with:\n".to_owned(),
             "          env: production\n          BASH_ENV: an input of the action\n",
@@ -868,6 +902,23 @@ fn reads_neither_a_key_twice_nor_what_yaml_parsers_read_otherwise() {
                 ),
             ),
         ));
+    }
+    // A key whose name holds a letter outside ASCII: the checks compare the names of keys in ASCII's letter case only (SHELL_VARIABLES, REFUSED_INPUTS), and some case tables map such letters to ASCII ones (`ı` to `I`, `ſ` to `S`), as Windows may for the names of environment variables.
+    for (what, lines) in [
+        (
+            "a key with a dotless i",
+            "    env:\n      NODE_OPT\u{131}ONS: --require /etc/hostname\n",
+        ),
+        (
+            "a key with a long s",
+            "    env:\n      BA\u{17f}H_ENV: /etc/hostname\n",
+        ),
+        (
+            "a key with an accented letter",
+            "    env:\n      OTH\u{c9}R: value\n",
+        ),
+    ] {
+        unreadable.push((what.to_owned(), inserted(&guarded, &place("job"), lines)));
     }
     for (what, text) in &unreadable {
         assert_ne!(*text, guarded, "{what}");
