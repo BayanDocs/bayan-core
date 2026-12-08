@@ -1286,9 +1286,11 @@ mod tests {
         let mut found: Vec<(String, String)> = std::fs::read_dir(&folder)
             .unwrap()
             .map(|entry| entry.unwrap().path())
+            // GitHub runs the files named *.yml and *.yaml; any letter case counts here, so that no workflow escapes the tests by its name.
             .filter(|path| {
-                path.extension()
-                    .is_some_and(|extension| extension == "yml" || extension == "yaml")
+                path.extension().is_some_and(|extension| {
+                    extension.eq_ignore_ascii_case("yml") || extension.eq_ignore_ascii_case("yaml")
+                })
             })
             .map(|path| {
                 let name = path.file_name().unwrap().to_string_lossy().into_owned();
@@ -1363,6 +1365,64 @@ mod tests {
             format!(
                 "${{{{ {scheduled} && steps.fuzz.outcome == 'success' && steps.minimize.outcome == 'success' }}}}"
             )
+        );
+    }
+
+    /// Every artifact that one job hands to another job of the same run is downloaded by the ID that its upload reported, never by its name or a pattern, after a first step that stops the job unless the ID is a positive whole number and that nothing can skip or change; no other line names download-artifact; in a workflow that downloads, every other step that runs a script names its shell; and every step's `uses:` is an action of a GitHub repository in the one form in which the checks recognise one, not a local action or a Docker image, and no job calls another workflow (FU-36; threat T16, residual risk 16). `crate::workflows::downloads` explains each rule and tests it on broken examples; it reads every workflow through a strict reader that refuses what YAML parsers read otherwise (`crate::workflows::strict`).
+    #[test]
+    fn every_artifact_is_downloaded_by_the_id_of_its_upload_after_a_guard() {
+        let mut found = Vec::new();
+        let mut problems = Vec::new();
+        for (file, workflow) in workflows() {
+            let report = crate::workflows::downloads::check(&file, &workflow)
+                .unwrap_or_else(|problem| panic!("{problem}"));
+            for (step, step_problems) in report.downloads {
+                problems.extend(
+                    step_problems
+                        .iter()
+                        .map(|problem| format!("{file}: {step}: {problem}")),
+                );
+                found.push(format!("{file}: {step}"));
+            }
+            problems.extend(report.unchecked.iter().map(|line| {
+                format!(
+                    "{file}: names download-artifact outside a step that the checks check, {line}"
+                )
+            }));
+            problems.extend(report.shells.iter().map(|step| format!("{file}: {step}")));
+            problems.extend(
+                report
+                    .uses
+                    .iter()
+                    .map(|problem| format!("{file}: {problem}")),
+            );
+        }
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+        // The downloads that FU-36 moved to IDs; if the reader stopped finding them, the check above would pass without checking anything.
+        assert_eq!(
+            found,
+            [
+                "artifacts.yml: node-driver, step 4",
+                "artifacts.yml: same-tile, step 2",
+                "artifacts.yml: same-tile, step 3",
+                "artifacts.yml: same-tile, step 4",
+                "artifacts.yml: same-tile, step 5",
+                "artifacts.yml: same-tile, step 6",
+                "artifacts.yml: same-tile, step 7",
+                "codeql.yml: analyze, step 3",
+                "codeql.yml: rust, step 3",
+                "scorecard.yml: upload, step 3",
+                "text-pipeline.yml: node, step 5",
+                "text-pipeline.yml: chromium, step 6",
+                "text-pipeline.yml: compare, step 4",
+                "text-pipeline.yml: compare, step 5",
+                "text-pipeline.yml: compare, step 6",
+                "text-pipeline.yml: compare, step 7",
+                "text-pipeline.yml: compare, step 8",
+                "text-pipeline.yml: compare, step 9",
+                "text-pipeline.yml: compare, step 10",
+                "text-pipeline.yml: compare, step 11",
+            ]
         );
     }
 
