@@ -1,4 +1,4 @@
-//! The checks of `downloads.rs`, and the strict reader they use, on broken examples: each rule must find what breaks it, so that a check that can no longer fail is noticed. The examples follow bayan-web's (bayan-web#28, `tests/unit/workflow-artifacts.test.ts`), with bayan-core's own cases added: a job without a matrix that reads the per-run outputs of a matrix job, a value that more than one run of a matrix has, guards in the form of [`GUARD_PROGRAM`], NODE_OPTIONS, inputs in another letter case, a key twice, and the steps' shells; and, since the review of bayan-core#64, the variables of [`SHELL_VARIABLES`] in any letter case, keys whose names are not ASCII, and every refusal that had no example: each kind of matrix whose runs the checks cannot tell, an output that is not an upload step's artifact-id or names a step that its job does not have, a job without a matrix that reads one output per run, and `steps:` that is not a block of items.
+//! The checks of `downloads.rs`, and the strict reader they use, on broken examples: each rule must find what breaks it, so that a check that can no longer fail is noticed. The examples follow bayan-web's (bayan-web#28, `tests/unit/workflow-artifacts.test.ts`), with bayan-core's own cases added: a job without a matrix that reads the per-run outputs of a matrix job, a value that more than one run of a matrix has, guards in the form of [`GUARD_PROGRAM`], NODE_OPTIONS, inputs in another letter case, a key twice, and the steps' shells; and, since the review of bayan-core#64, the variables of [`SHELL_VARIABLES`] in any letter case, keys whose names are not ASCII, and every refusal that had no example: each kind of matrix whose runs the checks cannot tell, an output that is not an upload step's artifact-id or names a step that its job does not have, a job without a matrix that reads one output per run, and `steps:` that is not a block of items; and, at the orchestrator's direction after FU-41 (bayan-web#30), every `uses:` but an action of a GitHub repository in the one form that the checks recognise, a job that calls another workflow, inputs in any letter case, a key twice in another letter case, and a list at its key's indentation.
 
 use super::*;
 
@@ -667,8 +667,10 @@ fn recognises_the_actions_in_any_letter_case_and_with_any_ref_and_fails_on_a_ref
     // download-artifact reads its inputs in any letter case.
     for (input, refused) in [
         ("NAME", "name"),
-        ("Run-Id", "run-id"),
+        ("Pattern", "pattern"),
         ("GITHUB-TOKEN", "github-token"),
+        ("Repository", "repository"),
+        ("Run-Id", "run-id"),
     ] {
         let text = with_download(&format!(
             "      - uses: actions/download-artifact@{SHA}\n        with:\n          {input}: \"1\"\n"
@@ -684,6 +686,14 @@ fn recognises_the_actions_in_any_letter_case_and_with_any_ref_and_fails_on_a_ref
             "{input}"
         );
     }
+    // The input that the checks require, in another letter case, is the same input.
+    let ids = "          artifact-ids: ${{ needs.build.outputs.artifact-id }}\n";
+    assert_eq!(GUARDED.matches(ids).count(), 1);
+    let other_case = expand(&GUARDED.replace(
+        ids,
+        "          Artifact-IDs: ${{ needs.build.outputs.artifact-id }}\n",
+    ));
+    assert_eq!(downloads(&other_case), use_step(vec![]));
     for (spelling, expected) in [
         (format!("Actions/Upload-Artifact@{SHA}"), vec![]),
         (
@@ -695,6 +705,88 @@ fn recognises_the_actions_in_any_letter_case_and_with_any_ref_and_fails_on_a_ref
     ] {
         let text = expand(&GUARDED.replace("actions/upload-artifact@SHA", &spelling));
         assert_eq!(downloads(&text), use_step(expected), "{spelling}");
+    }
+}
+
+#[test]
+fn refuses_every_uses_but_an_action_of_a_github_repository_in_the_recognised_form() {
+    let uses = |text: &str| check("scratch.yml", text).unwrap().uses;
+    let guarded = expand(GUARDED);
+    let download = format!("      - uses: actions/download-artifact@{SHA} # v8.0.2\n");
+    assert_eq!(guarded.matches(&download).count(), 1);
+    let with_uses =
+        |spelling: &str| guarded.replace(&download, &format!("      - uses: {spelling}\n"));
+    assert_eq!(uses(&guarded), Vec::<String>::new());
+    // GitHub finds an action's owner and repository in any letter case, and so do the checks; a part that only begins with a dot is a name like any other.
+    for spelling in [
+        format!("Actions/Download-Artifact@{SHA}"),
+        format!("github/codeql-action/.github/init@{SHA}"),
+    ] {
+        assert_eq!(
+            uses(&with_uses(&spelling)),
+            Vec::<String>::new(),
+            "{spelling}"
+        );
+    }
+    for (spelling, problem) in [
+        // ./ and .\ name the checked-out files, $/ the workflow's own repository.
+        ("./.github/actions/download".to_owned(), LOCAL_ACTION),
+        (".\\.github\\actions\\download".to_owned(), LOCAL_ACTION),
+        ("$/.github/actions/download".to_owned(), LOCAL_ACTION),
+        (
+            "docker://docker.io/library/alpine:3.22".to_owned(),
+            DOCKER_IMAGE,
+        ),
+        (
+            "DOCKER://docker.io/library/alpine:3.22".to_owned(),
+            DOCKER_IMAGE,
+        ),
+        // GitHub's runner takes \ for / and leaves empty parts out, so each of the first four runs download-artifact.
+        (format!("actions\\download-artifact@{SHA}"), NOT_THE_FORM),
+        (format!("actions//download-artifact@{SHA}"), NOT_THE_FORM),
+        (format!("/actions/download-artifact@{SHA}"), NOT_THE_FORM),
+        (format!("actions/download-artifact/@{SHA}"), NOT_THE_FORM),
+        ("actions/download-artifact".to_owned(), NOT_THE_FORM),
+        ("actions/download-artifact@".to_owned(), NOT_THE_FORM),
+        (format!("download-artifact@{SHA}"), NOT_THE_FORM),
+        (format!(".actions/download-artifact@{SHA}"), NOT_THE_FORM),
+        // The runner keeps . and .. in an action's path and joins it to the action's folder without normalising it, so the last three run CodeQL's init.
+        (format!("actions/./download-artifact@{SHA}"), DOT_PART),
+        (format!("github/codeql-action/./init@{SHA}"), DOT_PART),
+        (format!("github/codeql-action/init/.@{SHA}"), DOT_PART),
+        (
+            format!("github/codeql-action/analyze/../init@{SHA}"),
+            DOT_PART,
+        ),
+        (format!("actions/download-artifact.git@{SHA}"), DOT_GIT),
+        (format!("actions/download-artifact.GIT@{SHA}"), DOT_GIT),
+    ] {
+        assert_eq!(
+            uses(&with_uses(&spelling)),
+            [format!("job use, step 2: {spelling} {problem}")],
+            "{spelling}"
+        );
+    }
+    // Such a spelling escapes the checks of downloads, which do not recognise it as download-artifact; this rule refuses it, and so does the search for lines that name download-artifact outside a step that the checks check.
+    let by_name = with_download(&format!(
+        "      - uses: actions\\download-artifact@{SHA}\n        with:\n          name: package\n"
+    ));
+    let report = check("scratch.yml", &by_name).unwrap();
+    assert_eq!(report.downloads, Vec::new());
+    assert_eq!(report.uses.len(), 1);
+    assert_eq!(report.unchecked.len(), 1);
+    // A job that calls another workflow, whose steps no check reads, local or not.
+    for called in [
+        "./.github/workflows/called.yml".to_owned(),
+        format!("octo-org/example/.github/workflows/called.yml@{SHA}"),
+    ] {
+        let workflow = format!("name: Example\njobs:\n  called:\n    uses: {called}\n");
+        assert_eq!(
+            uses(&workflow),
+            [format!(
+                "job called: it calls the workflow {called}, whose steps no check reads"
+            )]
+        );
     }
 }
 
@@ -1021,7 +1113,7 @@ fn reads_neither_a_key_twice_nor_what_yaml_parsers_read_otherwise() {
         ),
     ];
     // A folded block scalar, whose lines YAML joins into one: with a comment line on top, the whole guard becomes one comment, which runs nothing, while the outline reads a comment and then the `case` (the orchestrator's correction, from the security review of bayan-desktop's second-wave pull request).
-    for indicator in [">", ">-", ">+"] {
+    for indicator in [">", ">-", ">+", ">2", ">-2", ">2+"] {
         unreadable.push((
             format!("a guard in a folded block scalar ({indicator})"),
             guarded.replace(
@@ -1032,6 +1124,14 @@ fn reads_neither_a_key_twice_nor_what_yaml_parsers_read_otherwise() {
             ),
         ));
     }
+    // A list item as a folded block scalar, which YAML joins into one item.
+    unreadable.push((
+        "a list item as a folded block scalar".to_owned(),
+        guarded.replace(
+            "    needs: build\n",
+            "    needs:\n      - >-\n        build\n",
+        ),
+    ));
     for separator in ['\r', '\u{85}', '\u{2028}', '\u{2029}'] {
         unreadable.push((
             format!(
@@ -1095,11 +1195,34 @@ fn reads_neither_a_key_twice_nor_what_yaml_parsers_read_otherwise() {
             "a job's key twice",
             inserted(&guarded, &place("job"), "    needs: build\n"),
         ),
+        // GitHub refuses two keys of a mapping that differ only in letter case, and an action reads its inputs in any letter case.
+        (
+            "an input twice, in another letter case",
+            inserted(
+                &guarded,
+                "        with:\n",
+                "          Artifact-IDs: ${{ needs.build.outputs.artifact-id }}\n",
+            ),
+        ),
+        (
+            "a variable twice, in another letter case",
+            inserted(&guarded, &place("env"), "          id: '1'\n"),
+        ),
+        (
+            "a job's key twice, in another letter case",
+            inserted(&guarded, &place("job"), "    Needs: build\n"),
+        ),
     ] {
         strict::check(&text).unwrap_or_else(|problem| panic!("{what}: {problem}"));
         let problem = check("scratch.yml", &text).expect_err(what);
         assert!(problem.contains("twice"), "{what}: {problem}");
     }
+    // A list at its key's indentation, which YAML reads as the key's value, while the outline would read its items as keys of the mapping: the outline refuses them.
+    let list_at_key = guarded.replace("    needs: build\n", "    needs:\n    - build\n");
+    assert_ne!(list_at_key, guarded);
+    strict::check(&list_at_key).unwrap();
+    let problem = check("scratch.yml", &list_at_key).expect_err("a list at its key's indentation");
+    assert!(problem.contains("is not a key of a mapping"), "{problem}");
 }
 
 #[test]

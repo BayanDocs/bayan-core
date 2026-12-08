@@ -4,7 +4,9 @@
 //!
 //! A guard runs in the runner's default shell, which is bash on Linux and macOS but PowerShell on Windows, so a guard that may run on Windows is one command of Node.js that both shells pass on unchanged ([`GUARD_PROGRAM`]), and the checks accept that form only exactly. They also accept, as bayan-web's tests do, a bash `case` that exits for `'' | 0* | *[!0-9]*`, the form of the shared workflows, which this repository's own workflows use only in jobs that run on Linux: PowerShell cannot read it, so on Windows it would fail the job, never pass it. Every other step that runs a script, in a workflow that downloads an artifact, names `shell: bash` (or `shell: pwsh` for a PowerShell script), so that none runs in the default shell by accident ([`Report::shells`]); the shared workflows ([`SHARED`]) keep their own form, which their own test checks.
 //!
-//! The workflows are read through [`strict::check`] first, which refuses every form that YAML parsers read otherwise than the outline of `workflows.rs`, and the mappings that the checks read must not repeat a key. Each check is also tested on broken examples (`downloads/tests.rs`).
+//! In every workflow, every step's `uses:` names an action of a GitHub repository in the one form in which the checks recognise one, `<owner>/<repository>[/<path>]@<ref>`, and no job calls another workflow ([`uses_problem`], [`Report::uses`]): a local action, a Docker image and a called workflow hold steps that no check reads, and GitHub's runner reads other spellings as actions that the checks would not recognise. Inputs (`with:`) are read in any letter case, as the action reads them. These are the rules that `.github/supply-chain/test_shared_workflows.py` applies to the shared workflows since FU-41 (bayan-web#30), applied here to every workflow of bayan-core at the orchestrator's direction.
+//!
+//! The workflows are read through [`strict::check`] first, which refuses every form that YAML parsers read otherwise than the outline of `workflows.rs`, and the mappings that the checks read must not repeat a key, also not in another letter case, which GitHub refuses too. Each check is also tested on broken examples (`downloads/tests.rs`).
 
 use std::collections::BTreeSet;
 
@@ -79,6 +81,18 @@ pub fn shell_variable_set(variable: &str) -> String {
     format!("{variable} is set in an env: that reaches its first step, with which {effect}")
 }
 
+/// The problem of a step's `uses:` that is a local action: `./` and `.\` name the checked-out files, `$/` the workflow's own repository.
+pub const LOCAL_ACTION: &str = "is a local action, inside which no check looks";
+/// The problem of a step's `uses:` that is a Docker image (`docker://`; GitHub runs it in lower case only, and the checks refuse it in any letter case, which only refuses more).
+pub const DOCKER_IMAGE: &str = "is a Docker image, inside which no check looks";
+/// The problem of a step's `uses:` that is not an action in the one form in which the checks recognise one.
+pub const NOT_THE_FORM: &str = "is not <owner>/<repository>[/<path>]@<ref> with one / between its parts, the form in which the checks recognise an action";
+/// The problem of a step's `uses:` with a part `.` or `..` in its name.
+pub const DOT_PART: &str = "has a part . or .., which the runner keeps in the action's path, while the checks compare the path as written";
+/// The problem of a step's `uses:` whose repository ends in `.git`.
+pub const DOT_GIT: &str =
+    "names its repository with .git at its end, which the checks do not take for the repository";
+
 /// What the checks found in one workflow.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Report {
@@ -88,6 +102,49 @@ pub struct Report {
     pub unchecked: Vec<String>,
     /// In a workflow that downloads an artifact and that is not one of [`SHARED`], every step that runs a script, other than a guard, that does not name `shell: bash` (or `shell: pwsh`), as `<job>, step <number>: <problem>`.
     pub shells: Vec<String>,
+    /// In every workflow, each job that calls another workflow (a `uses:` of the job's own), whose steps no check reads, and each step whose `uses:` [`uses_problem`] refuses, as `job <job>: …` and `job <job>, step <number>: <uses> <problem>`.
+    pub uses: Vec<String>,
+}
+
+/// Why a step's `uses:` is not an action in the one form in which the checks recognise one, if it is not, as `.github/supply-chain/test_shared_workflows.py` (FU-41) refuses it in the shared workflows: a local action (`./`, `.\`, `$/`) or a Docker image (`docker://`, in any letter case), inside which no check looks; another spelling than `<owner>/<repository>[/<path>]@<ref>`, with one `/` between parts that are not empty and hold only ASCII letters, digits, `_`, `.` and `-`, an owner that does not begin with `.`, and a ref without white space or `@`, because GitHub's runner takes `\` for `/` and leaves empty parts out (`actions\download-artifact@…` runs download-artifact, which [`action_ref`] would not recognise); a part `.` or `..`, which the runner keeps in the action's path and joins to the action's folder without normalising it (`github/codeql-action/./init@…` runs CodeQL's init); and a repository whose name ends in `.git`, in any letter case, which nobody has shown how GitHub resolves.
+fn uses_problem(uses: &str) -> Option<&'static str> {
+    if uses.starts_with("./") || uses.starts_with(".\\") || uses.starts_with("$/") {
+        return Some(LOCAL_ACTION);
+    }
+    if uses
+        .get(..9)
+        .is_some_and(|start| start.eq_ignore_ascii_case("docker://"))
+    {
+        return Some(DOCKER_IMAGE);
+    }
+    let Some((name, reference)) = uses.split_once('@') else {
+        return Some(NOT_THE_FORM);
+    };
+    let parts: Vec<&str> = name.split('/').collect();
+    let named = |part: &&str| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|character| character.is_ascii_alphanumeric() || "_.-".contains(character))
+    };
+    if parts.len() < 2
+        || !parts.iter().all(named)
+        || name.starts_with('.')
+        || reference.is_empty()
+        || reference.contains(|character: char| character == '@' || character.is_whitespace())
+    {
+        return Some(NOT_THE_FORM);
+    }
+    if parts.iter().any(|part| *part == "." || *part == "..") {
+        return Some(DOT_PART);
+    }
+    if parts
+        .get(1)
+        .is_some_and(|repository| repository.to_ascii_lowercase().ends_with(".git"))
+    {
+        return Some(DOT_GIT);
+    }
+    None
 }
 
 /// A full commit SHA as pins write it: 40 hexadecimal digits in lower case.
@@ -103,13 +160,20 @@ fn get<'k, 'n, 'a>(mapping: &'k [Key<'n, 'a>], name: &str) -> Option<&'k Key<'n,
     mapping.iter().find(|key| key.name == name)
 }
 
-/// Checks that no key of a mapping that the checks read stands in it twice: YAML parsers refuse it or keep one of the two, and the outline would read the first.
+/// The input `name` (in lower case) that a step gives its action (below `with:`), in any letter case: the runner hands each input to the action as the environment variable `INPUT_<NAME>`, its name in upper case, so the action reads `Artifact-IDs:` as `artifact-ids:` (as `.github/supply-chain/test_shared_workflows.py` reads inputs since FU-41).
+fn find_input<'k, 'n, 'a>(inputs: &'k [Key<'n, 'a>], name: &str) -> Option<&'k Key<'n, 'a>> {
+    inputs
+        .iter()
+        .find(|key| key.name.eq_ignore_ascii_case(name))
+}
+
+/// Checks that no key of a mapping that the checks read stands in it twice, also not in another letter case: GitHub refuses two keys of a mapping that differ only in letter case (its runner's template reader keeps them in a set that ignores letter case, as the shared test says), YAML parsers refuse a repeated key or keep one of the two, and the outline would read the first. The strict reader admits only ASCII in a key's name, so ASCII's letter case is every letter case.
 fn once(context: &str, mapping: &[Key<'_, '_>]) -> Result<(), String> {
     let mut seen = BTreeSet::new();
     for key in mapping {
-        if !seen.insert(key.name) {
+        if !seen.insert(key.name.to_ascii_lowercase()) {
             return Err(format!(
-                "{context}, line {}: the key `{}` twice; this test cannot read it",
+                "{context}, line {}: the key `{}` twice, in any letter case; this test cannot read it",
                 key.number, key.name
             ));
         }
@@ -632,11 +696,11 @@ fn lines_of(node: &Node<'_>, lines: &mut BTreeSet<usize>) {
     }
 }
 
-/// Checks the downloads of artifacts in one workflow, `file` being its file name in `.github/workflows/` (see the module's documentation): every download-artifact step must be pinned to a full commit SHA and give `artifact-ids`, read from exactly one output of a job it needs that passes on the `artifact-id` of an upload-artifact step pinned the same way, in a matrix job only in the run of one matrix value; the job's first step must stop it unless the ID is a positive whole number, with nothing that can skip that step, let the job go on after it failed or change how it runs; and the step must not choose artifacts by name or pattern, or from another run or repository. Also every line that names download-artifact outside such a step, and, in a workflow that downloads and that is not one of [`SHARED`], every step that runs a script, other than a guard, that does not name `shell: bash` (or `shell: pwsh`).
+/// Checks the downloads of artifacts in one workflow, `file` being its file name in `.github/workflows/` (see the module's documentation): every download-artifact step must be pinned to a full commit SHA and give `artifact-ids`, read from exactly one output of a job it needs that passes on the `artifact-id` of an upload-artifact step pinned the same way, in a matrix job only in the run of one matrix value; the job's first step must stop it unless the ID is a positive whole number, with nothing that can skip that step, let the job go on after it failed or change how it runs; and the step must not choose artifacts by name or pattern, or from another run or repository. Also every line that names download-artifact outside such a step; in a workflow that downloads and that is not one of [`SHARED`], every step that runs a script, other than a guard, that does not name `shell: bash` (or `shell: pwsh`); and every job that calls another workflow, and every step whose `uses:` [`uses_problem`] refuses.
 ///
 /// # Errors
 ///
-/// A workflow that this test cannot read: a line that [`strict::check`] refuses, a structure that the outline cannot read, or a key twice in a mapping that the checks read.
+/// A workflow that this test cannot read: a line that [`strict::check`] refuses, a structure that the outline cannot read, or a key twice, in any letter case, in a mapping that the checks read.
 pub fn check(file: &str, workflow: &str) -> Result<Report, String> {
     strict::check(workflow).map_err(|problem| format!("{file}, {problem}"))?;
     let outline = outline(workflow).map_err(|problem| format!("{file}, {problem}"))?;
@@ -653,6 +717,22 @@ pub fn check(file: &str, workflow: &str) -> Result<Report, String> {
             .first()
             .map(|(_, step)| step.as_slice())
             .unwrap_or_default();
+        if let Some(called) = get(keys_of_job, "uses") {
+            report.uses.push(format!(
+                "job {job}: it calls the workflow {}, whose steps no check reads",
+                unquoted(called.value)
+            ));
+        }
+        for (index, (_, step)) in steps.iter().enumerate() {
+            let Some(uses) = get(step, "uses").map(|key| unquoted(key.value)) else {
+                continue;
+            };
+            if let Some(problem) = uses_problem(&uses) {
+                report
+                    .uses
+                    .push(format!("job {job}, step {}: {uses} {problem}", index + 1));
+            }
+        }
         let mut downloads = false;
         for (index, (node, step)) in steps.iter().enumerate() {
             let Some(reference) = action_ref(step, "actions/download-artifact") else {
@@ -669,14 +749,11 @@ pub fn check(file: &str, workflow: &str) -> Result<Report, String> {
                 None => Vec::new(),
             };
             for (input, reason) in REFUSED_INPUTS {
-                if inputs
-                    .iter()
-                    .any(|key| key.name.eq_ignore_ascii_case(input))
-                {
+                if find_input(&inputs, input).is_some() {
                     problems.push(format!("{reason} ({input}:)"));
                 }
             }
-            match get(&inputs, "artifact-ids").map(|key| unquoted(key.value)) {
+            match find_input(&inputs, "artifact-ids").map(|key| unquoted(key.value)) {
                 None => problems.push(
                     "gives no artifact-ids, so it downloads every artifact of the run".to_owned(),
                 ),

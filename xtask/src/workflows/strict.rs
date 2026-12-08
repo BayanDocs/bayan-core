@@ -1,8 +1,8 @@
 //! The strict reader of the checks in `downloads.rs` (FU-36): before they read a workflow with the outline of `workflows.rs`, [`check`] reads every line of it and refuses, naming the line, each form that YAML parsers read otherwise than that outline does, or that does not show as it is read, so that a workflow it would misread fails the tests instead of passing unchecked. It is a port of the reader that bayan-web's tests use since FU-36 (bayan-web#28, `tests/unit/workflows.ts`), and refuses the same characters as the shared test `.github/supply-chain/test_shared_workflows.py`.
 //!
-//! Block scalars must be literal (`|`, with or without `-` or `+`): the reader refuses folded ones (`>`, `>-`, `>+`), because YAML joins the lines of a folded scalar into one while the outline reads them one by one, so a guard written as one would read as a check to the tests but run as something else, a comment line above it turning the whole script into one comment (the orchestrator's correction to FU-36's second wave, from the security review of bayan-desktop's pull request, which found it in bayan-web's and bayan-desktop's readers).
+//! Block scalars must be literal (`|`, with or without `-` or `+`): the reader refuses folded ones (`>`, with or without an indentation or chomping indicator, as a key's value or as a list item), because YAML joins the lines of a folded scalar into one while the outline reads them one by one, so a guard written as one would read as a check to the tests but run as something else, a comment line above it turning the whole script into one comment (the orchestrator's correction to FU-36's second wave, from the security review of bayan-desktop's pull request, which found it in bayan-web's and bayan-desktop's readers).
 //!
-//! Outside block scalars, every line that holds something must be a comment, a key (`name:` or `- name:`, the name made of ASCII letters, digits, `_` and `-`, followed directly by its colon) with a value that the reader reads, or a list item (`- value`); a value is `{}`, a list on one line (`[a, b]`), or a plain or quoted scalar that ends on its line. So it refuses quoted keys (`"if": …`), a space before a key's colon (`if : …`), explicit keys (`? if`), flow mappings other than `{}`, anchors (`&name`), aliases (`*name`), tags (`!!int`), merge keys (`<<:`), a value continued on the next line, a quoted value that does not end on its line or that more than a comment follows, an escape in a double-quoted value, and a colon that YAML reads as a key's (`name: a: b`). Everywhere, block scalars included, it refuses the characters of [`refused`]: a tab, a carriage return that does not end a line (a carriage return before a line feed ends it), U+0085, U+2028, U+2029 and every other control character but the line feed, every format character, and every space but ASCII's. An indentation indicator after a block scalar's `|` or `>` (`|2`), or a comment after it, is refused as a value that the reader cannot read.
+//! Outside block scalars, every line that holds something must be a comment, a key (`name:` or `- name:`, the name made of ASCII letters, digits, `_` and `-`, followed directly by its colon) with a value that the reader reads, or a list item (`- value`); a value is `{}`, a list on one line (`[a, b]`), or a plain or quoted scalar that ends on its line. So it refuses quoted keys (`"if": …`), a space before a key's colon (`if : …`), explicit keys (`? if`), flow mappings other than `{}`, anchors (`&name`), aliases (`*name`), tags (`!!int`), merge keys (`<<:`), a value continued on the next line, a quoted value that does not end on its line or that more than a comment follows, an escape in a double-quoted value, and a colon that YAML reads as a key's (`name: a: b`). Everywhere, block scalars included, it refuses the characters of [`refused`]: a tab, a carriage return that does not end a line (a carriage return before a line feed ends it), U+0085, U+2028, U+2029 and every other control character but the line feed, every format character, and every space but ASCII's. An indentation indicator after a literal block scalar's `|` (`|2`), or a comment after it, is refused as a value that the reader cannot read.
 //!
 //! The reader of `workflows.rs` cannot be made this strict without changing what its own tests check: it reads quoted keys (`"pull_request":`) and decodes the escapes of double-quoted values (`"\x63argo build"`), and its tests check that it does, because the checks that use it look for compilers that a workflow could hide that way. So the checks of FU-36 read every workflow through [`check`] first and use that outline only for what [`check`] lets through.
 
@@ -195,13 +195,8 @@ pub fn check(workflow: &str) -> Result<(), String> {
             continue;
         }
         if let Some((column, value)) = key_line(line) {
+            folded(value, number)?;
             if is_block_scalar(value.trim_end()) {
-                if value.starts_with('>') {
-                    return Err(format!(
-                        "line {number}: a folded block scalar ({}), whose lines YAML joins into one while the outline reads them one by one; write a literal block scalar (|) instead",
-                        value.trim_end()
-                    ));
-                }
                 scalar_of = Some(column);
             } else if !value.trim_end().is_empty() && !value.starts_with('#') {
                 check_value(value, number)?;
@@ -213,7 +208,19 @@ pub fn check(workflow: &str) -> Result<(), String> {
                 "line {number}: a line this reader cannot read: {rest}"
             ));
         };
+        folded(item, number)?;
         check_value(item, number)?;
+    }
+    Ok(())
+}
+
+/// Refuses a value or a list item that is a folded block scalar: `>`, with or without an indentation indicator, a chomping indicator or a comment after it (`>`, `>-`, `>+`, `>2`, `>-2`, `>2+`), which is what a value that begins with `>` always is in YAML. YAML joins its lines into one, while the outline reads them one by one, so a guard written as one would read as a check to the tests but run as something else, a comment line above it turning the whole script into one comment (as the shared test refuses them since FU-41).
+fn folded(value: &str, number: usize) -> Result<(), String> {
+    if value.starts_with('>') {
+        return Err(format!(
+            "line {number}: a folded block scalar ({}), whose lines YAML joins into one while the outline reads them one by one; write a literal block scalar (|) instead",
+            value.trim_end()
+        ));
     }
     Ok(())
 }

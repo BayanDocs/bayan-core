@@ -1368,7 +1368,7 @@ mod tests {
         );
     }
 
-    /// Every artifact that one job hands to another job of the same run is downloaded by the ID that its upload reported, never by its name or a pattern, after a first step that stops the job unless the ID is a positive whole number and that nothing can skip or change; no other line names download-artifact; and in a workflow that downloads, every other step that runs a script names its shell (FU-36; threat T16, residual risk 16). `crate::workflows::downloads` explains each rule and tests it on broken examples; it reads every workflow through a strict reader that refuses what YAML parsers read otherwise (`crate::workflows::strict`).
+    /// Every artifact that one job hands to another job of the same run is downloaded by the ID that its upload reported, never by its name or a pattern, after a first step that stops the job unless the ID is a positive whole number and that nothing can skip or change; no other line names download-artifact; in a workflow that downloads, every other step that runs a script names its shell; and every step's `uses:` is an action of a GitHub repository in the one form in which the checks recognise one, not a local action or a Docker image, and no job calls another workflow (FU-36; threat T16, residual risk 16). `crate::workflows::downloads` explains each rule and tests it on broken examples; it reads every workflow through a strict reader that refuses what YAML parsers read otherwise (`crate::workflows::strict`).
     #[test]
     fn every_artifact_is_downloaded_by_the_id_of_its_upload_after_a_guard() {
         let mut found = Vec::new();
@@ -1390,6 +1390,12 @@ mod tests {
                 )
             }));
             problems.extend(report.shells.iter().map(|step| format!("{file}: {step}")));
+            problems.extend(
+                report
+                    .uses
+                    .iter()
+                    .map(|problem| format!("{file}: {problem}")),
+            );
         }
         assert!(problems.is_empty(), "{}", problems.join("\n"));
         // The downloads that FU-36 moved to IDs; if the reader stopped finding them, the check above would pass without checking anything.
