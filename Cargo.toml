@@ -22,7 +22,7 @@ publish = false
 [workspace.dependencies]
 # Rust types to and from JSON: the engine protocol's messages are serde types (ADR-0012 §1). Published 2026-07-18; MIT OR Apache-2.0.
 serde = { version = "=1.0.229", features = ["derive"] }
-# The JSON encoding of the engine protocol (ADR-0012 §1). `float_roundtrip` parses numbers exactly as JavaScript and Qt do, so a zoom factor means the same on both sides. Published 2026-10-11; MIT OR Apache-2.0.
+# The JSON encoding of the engine protocol (ADR-0012 §1). `float_roundtrip` parses numbers exactly as JavaScript and Qt do, so a zoom factor means the same on both sides. Published 2026-12-07; MIT OR Apache-2.0.
 serde_json = { version = "=1.0.157", features = ["float_roundtrip", "raw_value"] }
 # Generates the protocol's JSON Schema from the same Rust types (ADR-0012 §1, CORE-007). Published 2026-10-12; MIT.
 schemars = "=1.2.3"

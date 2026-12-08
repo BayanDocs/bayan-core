@@ -748,6 +748,15 @@ fn refuses_every_uses_but_an_action_of_a_github_repository_in_the_recognised_for
         (format!("actions/download-artifact/@{SHA}"), NOT_THE_FORM),
         ("actions/download-artifact".to_owned(), NOT_THE_FORM),
         ("actions/download-artifact@".to_owned(), NOT_THE_FORM),
+        // The reference, everything after the first @, holds no white space and no second @.
+        (
+            format!("actions/download-artifact@{SHA} v8.0.2"),
+            NOT_THE_FORM,
+        ),
+        (
+            format!("actions/download-artifact@{SHA}@v8.0.2"),
+            NOT_THE_FORM,
+        ),
         (format!("download-artifact@{SHA}"), NOT_THE_FORM),
         (format!(".actions/download-artifact@{SHA}"), NOT_THE_FORM),
         // The runner keeps . and .. in an action's path and joins it to the action's folder without normalising it, so the last three run CodeQL's init.
