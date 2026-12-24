@@ -1227,6 +1227,31 @@ fn field_markup_counts_only_in_a_paragraphs_runs() {
 }
 
 #[test]
+fn the_reviews_stray_runs_are_refused() {
+    // The review of bayan-core#66 at 0e53cd5 (its CHANGES message after comment 8045360118): each of these puts PAGE, in a run that is no paragraph's content, in front of DDEAUTO, and the check at 0e53cd5 accepted all four. In (d) a paragraph outside the text box is open, so the rule looks at the elements between the run and its nearest paragraph.
+    const BEGIN: &str = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r>"#;
+    const END: &str = r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+    const PAGE: &str = r#"<w:r><w:instrText xml:space="preserve">PAGE </w:instrText></w:r>"#;
+    const DANGER: &str =
+        r#"<w:r><w:instrText xml:space="preserve">DDEAUTO x y</w:instrText></w:r>"#;
+    let stray = format!("<w:p>{BEGIN}</w:p>{PAGE}<w:p>{DANGER}{END}</w:p>");
+    for body_xml in [
+        // (a) Directly in the body.
+        stray.clone(),
+        // (b) Directly in a table cell.
+        format!("<w:tbl><w:tr><w:tc>{stray}</w:tc></w:tr></w:tbl>"),
+        // (c) Directly in a block-level content control.
+        format!("<w:sdt><w:sdtContent>{stray}</w:sdtContent></w:sdt>"),
+        // (d) Directly in a text box.
+        format!(
+            r#"<w:p><w:r><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml"><v:textbox><w:txbxContent>{stray}</w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>"#
+        ),
+    ] {
+        assert_refused(&body(&body_xml), Rejection::UnreadableField);
+    }
+}
+
+#[test]
 fn a_tracked_change_counts_only_in_a_paragraphs_content() {
     // Found in the look through the check after the review of bayan-core#66 at 0e53cd5: a deletion directly in the body, around a paragraph, made the check read every run in it as deleted. With PRINT inserted and DATE deleted inside it, the check read DATE (accepted) and PRINTDATE (accepted) and accepted the package, while a Word that does not take the misplaced deletion for one reads PRINT, which sends commands to the printer.
     let begin = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r>"#;
