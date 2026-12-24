@@ -1,0 +1,1340 @@
+//! The document safety check of LAB-002 (AC-5), through its public interface: a crafted package for each of its rules, each refused for that rule, and clean packages, accepted.
+//!
+//! Every package is built here, in memory, by `support`, so that a checkout of bayan-core brings no hostile file onto the reference machine; the instructions of the fields that fetch or run something name nothing that exists. The packages are clean but for the one flaw each test gives them, so each refusal shows that its rule, and not another, refuses it; where the scanner or bayan-opc accept a flaw that the check refuses, the test shows that too.
+
+use std::collections::BTreeSet;
+
+use bayan_lab::hash::Sha256;
+use bayan_lab::manifest::{Document, GroundTruth, Provenance, Tier};
+use bayan_lab::scan::{Limits, scan};
+use bayan_lab::vet::fields::ACTIVE;
+use bayan_lab::vet::policy::{Samples, policy};
+use bayan_lab::vet::{Rejection, vet};
+use bayan_opc::{PackageWriter, PartName, Relationship, RelationshipSource, TargetMode};
+use proptest::prelude::*;
+
+use crate::support::{DOCUMENT_TYPE, Docx, ZipEntry, ZipLayout, document_xml, rel, zip, zip_with};
+
+/// WordprocessingML's namespace declaration.
+const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+/// The namespace declarations of the parts that hold stories, like the main document's.
+const STORY: &str = concat!(
+    r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" "#,
+    r#"xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" "#,
+    r#"xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" "#,
+    r#"xmlns:v="urn:schemas-microsoft-com:vml" "#,
+    r#"xmlns:o="urn:schemas-microsoft-com:office:office""#,
+);
+
+const STYLES_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml";
+const SETTINGS_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml";
+const WEB_SETTINGS_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.webSettings+xml";
+const FONT_TABLE_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml";
+const HEADER_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml";
+const FOOTER_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml";
+const FOOTNOTES_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml";
+const ENDNOTES_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml";
+const COMMENTS_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml";
+const GLOSSARY_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document.glossary+xml";
+const CHART_TYPE: &str = "application/vnd.openxmlformats-officedocument.drawingml.chart+xml";
+const THEME_TYPE: &str = "application/vnd.openxmlformats-officedocument.theme+xml";
+const CORE_TYPE: &str = "application/vnd.openxmlformats-package.core-properties+xml";
+const APP_TYPE: &str = "application/vnd.openxmlformats-officedocument.extended-properties+xml";
+const PEOPLE_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.people+xml";
+const CUSTOM_XML_PROPS_TYPE: &str =
+    "application/vnd.openxmlformats-officedocument.customXmlProperties+xml";
+
+/// The relationship types of Microsoft's extensions that the tests use.
+mod ms {
+    pub const VBA_PROJECT: &str =
+        "http://schemas.microsoft.com/office/2006/relationships/vbaProject";
+    pub const KEY_MAP: &str =
+        "http://schemas.microsoft.com/office/2006/relationships/keyMapCustomizations";
+    pub const RIBBON: &str =
+        "http://schemas.microsoft.com/office/2007/relationships/ui/extensibility";
+    pub const ACTIVEX_BINARY: &str =
+        "http://schemas.microsoft.com/office/2006/relationships/activeXControlBinary";
+    pub const WEB_EXTENSION: &str =
+        "http://schemas.microsoft.com/office/2011/relationships/webextension";
+    pub const PEOPLE: &str = "http://schemas.microsoft.com/office/2011/relationships/people";
+}
+
+fn reasons(bytes: &[u8]) -> BTreeSet<Rejection> {
+    let first = vet(bytes, &Limits::DEFAULT);
+    // The check is deterministic: the same bytes always get the same verdict.
+    assert_eq!(vet(bytes, &Limits::DEFAULT), first);
+    first
+}
+
+#[track_caller]
+fn assert_accepted(bytes: &[u8]) {
+    let found = reasons(bytes);
+    assert!(found.is_empty(), "refused: {found:?}");
+}
+
+#[track_caller]
+fn assert_refused(bytes: &[u8], reason: Rejection) {
+    let found = reasons(bytes);
+    assert!(
+        found.contains(&reason),
+        "{reason:?} expected, found {found:?}"
+    );
+}
+
+#[track_caller]
+fn assert_refused_only(bytes: &[u8], reason: Rejection) {
+    assert_eq!(reasons(bytes), BTreeSet::from([reason]));
+}
+
+/// A package whose main document part's body is `body`.
+fn body(body: &str) -> Vec<u8> {
+    Docx::new(body).bytes()
+}
+
+/// A paragraph with a complex field whose instruction is written in runs, one per piece of `instruction`.
+fn complex(instruction: &[&str]) -> String {
+    let mut xml = String::from(r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r>"#);
+    for piece in instruction {
+        xml.push_str(&format!(
+            r#"<w:r><w:instrText xml:space="preserve">{piece}</w:instrText></w:r>"#
+        ));
+    }
+    xml.push_str(r#"<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#);
+    xml
+}
+
+/// A paragraph with a simple field.
+fn simple(instruction: &str) -> String {
+    format!(
+        r#"<w:p><w:fldSimple w:instr="{instruction}"><w:r><w:t>1</w:t></w:r></w:fldSimple></w:p>"#
+    )
+}
+
+/// A clean package with many kinds of accepted parts and markup.
+fn rich() -> Docx {
+    let header = format!(
+        r#"<w:hdr {STORY}>{}</w:hdr>"#,
+        complex(&[" PAGE ", "\\* MERGEFORMAT "])
+    );
+    let footer = format!(r#"<w:ftr {STORY}>{}</w:ftr>"#, simple("NUMPAGES"));
+    let footnotes = format!(
+        r#"<w:footnotes {STORY}><w:footnote w:id="1">{}</w:footnote></w:footnotes>"#,
+        complex(&["NOTEREF _Ref1 \\h"])
+    );
+    let endnotes =
+        format!(r#"<w:endnotes {STORY}><w:endnote w:id="1"><w:p/></w:endnote></w:endnotes>"#);
+    let comments = format!(
+        r#"<w:comments {STORY}><w:comment w:id="0" w:author="A">{}</w:comment></w:comments>"#,
+        simple("DATE \\@ &quot;d MMMM yyyy&quot;")
+    );
+    let glossary = format!(
+        r#"<w:glossaryDocument {STORY}><w:docParts><w:docPart><w:docPartBody>{}</w:docPartBody></w:docPart></w:docParts></w:glossaryDocument>"#,
+        complex(&["AUTOTEXT Signature"])
+    );
+    let settings = format!(
+        r#"<w:settings {W}><w:embedTrueTypeFonts w:val="false"/><w:attachedSchema w:val="urn:example:schema"/><w:docVars><w:docVar w:name="a" w:val="b"/></w:docVars></w:settings>"#
+    );
+    let fonts = format!(r#"<w:fonts {W}><w:font w:name="Calibri"/></w:fonts>"#);
+    let chart = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart/></c:chartSpace>"#;
+    let main = format!(
+        "{}{}{}{}{}{}{}",
+        complex(&["TOC \\o ", "\"1-3\" \\h \\z \\u"]),
+        complex(&["HYPERLINK \\l \"_Toc1\""]),
+        complex(&["IF ", "1 = 1 "]),
+        // A nested field after the type: the outer type is IF whatever the nested result.
+        r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>IF </w:instrText></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>MERGEFIELD Name</w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:instrText> = "x" "y" "z"</w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+        // Whole fields in both branches of Markup Compatibility.
+        r#"<w:p><mc:AlternateContent><mc:Choice Requires="w14"><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>PAGE</w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></mc:Choice><mc:Fallback><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>PAGE</w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></mc:Fallback></mc:AlternateContent></w:p>"#,
+        // A field inserted as a whole with tracked changes, and one deleted as a whole.
+        r#"<w:p><w:ins w:id="1" w:author="A"><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>SEQ Figure</w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:ins><w:del w:id="2" w:author="A"><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:delInstrText>REF x</w:delInstrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:del></w:p>"#,
+        r#"<w:p><w:hyperlink w:anchor="_Toc1"><w:r><w:t>Contents</w:t></w:r></w:hyperlink></w:p>"#,
+    );
+    Docx::new(&main)
+        .typed_part("word/document.xml", "word/styles.xml", &rel::of("styles"), STYLES_TYPE, format!(r#"<w:styles {W}/>"#).as_bytes())
+        .typed_part("word/document.xml", "word/settings.xml", &rel::of("settings"), SETTINGS_TYPE, settings.as_bytes())
+        .typed_part("word/document.xml", "word/webSettings.xml", &rel::of("webSettings"), WEB_SETTINGS_TYPE, format!(r#"<w:webSettings {W}/>"#).as_bytes())
+        .typed_part("word/document.xml", "word/fontTable.xml", &rel::of("fontTable"), FONT_TABLE_TYPE, fonts.as_bytes())
+        .typed_part("word/document.xml", "word/theme/theme1.xml", &rel::of("theme"), THEME_TYPE, br#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="T"/>"#)
+        .typed_part("word/document.xml", "word/header1.xml", &rel::of("header"), HEADER_TYPE, header.as_bytes())
+        .typed_part("word/document.xml", "word/footer1.xml", &rel::of("footer"), FOOTER_TYPE, footer.as_bytes())
+        .typed_part("word/document.xml", "word/footnotes.xml", &rel::of("footnotes"), FOOTNOTES_TYPE, footnotes.as_bytes())
+        .typed_part("word/document.xml", "word/endnotes.xml", &rel::of("endnotes"), ENDNOTES_TYPE, endnotes.as_bytes())
+        .typed_part("word/document.xml", "word/comments.xml", &rel::of("comments"), COMMENTS_TYPE, comments.as_bytes())
+        .typed_part("word/document.xml", "word/people.xml", ms::PEOPLE, PEOPLE_TYPE, br#"<w15:people xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"/>"#)
+        .typed_part("word/document.xml", "word/glossary/document.xml", &rel::of("glossaryDocument"), GLOSSARY_TYPE, glossary.as_bytes())
+        .typed_part("word/document.xml", "word/media/image1.png", &rel::of("image"), "image/png", b"\x89PNG\r\n\x1a\n")
+        .typed_part("word/document.xml", "word/charts/chart1.xml", &rel::of("chart"), CHART_TYPE, chart.as_bytes())
+        .typed_part("word/document.xml", "customXml/item1.xml", &rel::of("customXml"), "application/xml", b"<data/>")
+        .typed_part("customXml/item1.xml", "customXml/itemProps1.xml", &rel::of("customXmlProps"), CUSTOM_XML_PROPS_TYPE, br#"<ds:datastoreItem xmlns:ds="http://schemas.openxmlformats.org/officeDocument/2006/customXml" ds:itemID="{00000000-0000-0000-0000-000000000000}"/>"#)
+        .typed_part("", "docProps/core.xml", rel::CORE_PROPERTIES, CORE_TYPE, br#"<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"/>"#)
+        .typed_part("", "docProps/app.xml", &rel::of("extended-properties"), APP_TYPE, br#"<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>Test</Application></Properties>"#)
+        .typed_part("", "docProps/thumbnail.jpeg", "http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail", "image/jpeg", b"\xff\xd8\xff")
+        // A relationship to a part the package does not have names a part all the same.
+        .relationship("word/document.xml", &rel::of("image"), "media/missing.png", false)
+}
+
+// Clean documents.
+
+#[test]
+fn clean_documents_are_accepted() {
+    assert_accepted(&body("<w:p><w:r><w:t>Text</w:t></w:r></w:p>"));
+    let rich = rich().bytes();
+    scan(&rich, &Limits::DEFAULT).unwrap();
+    assert_accepted(&rich);
+}
+
+#[test]
+fn a_package_that_bayan_opc_writes_is_accepted() {
+    // The container check agrees with bayan-opc's own writer, which BayanDocs saves documents with.
+    let document = PartName::new("/word/document.xml").unwrap();
+    let mut writer = PackageWriter::new();
+    writer
+        .add_part(
+            &document,
+            DOCUMENT_TYPE,
+            document_xml(&complex(&["PAGE"])).into_bytes(),
+        )
+        .unwrap();
+    writer
+        .relationships_mut(&RelationshipSource::Package)
+        .unwrap()
+        .add(Relationship::new(
+            "rId1",
+            rel::of("officeDocument"),
+            "word/document.xml",
+            TargetMode::Internal,
+        ))
+        .unwrap();
+    assert_accepted(&writer.finish().unwrap());
+}
+
+#[test]
+fn folders_data_descriptors_and_zip64_are_accounted_for() {
+    let mut entries = rich().entries();
+    entries.push(ZipEntry::stored("word/media/", b""));
+    for (index, entry) in entries.iter_mut().enumerate() {
+        // Every second entry with a data descriptor: with and without its signature, as tools write them.
+        if index % 2 == 1 {
+            entry.flags |= 0x0008;
+            let mut descriptor = Vec::new();
+            if index % 4 == 1 {
+                descriptor.extend_from_slice(&0x0807_4b50_u32.to_le_bytes());
+            }
+            descriptor.extend_from_slice(&entry.crc32.to_le_bytes());
+            descriptor.extend_from_slice(&entry.compressed_size.to_le_bytes());
+            descriptor.extend_from_slice(&entry.uncompressed_size.to_le_bytes());
+            entry.descriptor = Some(descriptor);
+        }
+        // Office pads its local headers with an extra field of its own.
+        if index % 3 == 0 {
+            entry.local_extra = vec![0x20, 0xA2, 4, 0, 0, 0, 0, 0];
+        }
+    }
+    assert_accepted(&zip(&entries));
+    let zip64 = ZipLayout {
+        zip64: true,
+        ..ZipLayout::default()
+    };
+    assert_accepted(&zip_with(&entries, &zip64));
+}
+
+// Bytes outside the package.
+
+#[test]
+fn another_formats_header_in_front_of_a_clean_package() {
+    for prefix in [
+        &b"{\\rtf1\\ansi Text}\n"[..],
+        b"%PDF-1.7\n",
+        b"MZ\x90\x00",
+        b"<html>",
+    ] {
+        let bytes = zip_with(
+            &rich().entries(),
+            &ZipLayout {
+                prefix: prefix.to_vec(),
+                ..ZipLayout::default()
+            },
+        );
+        // bayan-opc finds the package from its end, so the scanner reads it.
+        scan(&bytes, &Limits::DEFAULT).unwrap();
+        assert_refused_only(&bytes, Rejection::BytesOutsidePackage);
+    }
+}
+
+#[test]
+fn a_gap_between_entries() {
+    let bytes = zip_with(
+        &rich().entries(),
+        &ZipLayout {
+            between: b"{\\rtf1 hidden}".to_vec(),
+            ..ZipLayout::default()
+        },
+    );
+    scan(&bytes, &Limits::DEFAULT).unwrap();
+    assert_refused_only(&bytes, Rejection::BytesOutsidePackage);
+    // A data descriptor followed by bytes that belong to nothing.
+    let mut entries = rich().entries();
+    let entry = entries.get_mut(1).unwrap();
+    entry.flags |= 0x0008;
+    let mut descriptor = entry.crc32.to_le_bytes().to_vec();
+    descriptor.extend_from_slice(&entry.compressed_size.to_le_bytes());
+    descriptor.extend_from_slice(&entry.uncompressed_size.to_le_bytes());
+    descriptor.extend_from_slice(b"junk");
+    entry.descriptor = Some(descriptor);
+    let bytes = zip(&entries);
+    scan(&bytes, &Limits::DEFAULT).unwrap();
+    assert_refused_only(&bytes, Rejection::BytesOutsidePackage);
+}
+
+#[test]
+fn bytes_after_the_end_records() {
+    let bytes = zip_with(
+        &rich().entries(),
+        &ZipLayout {
+            trailing: b"{\\rtf1 appended}".to_vec(),
+            ..ZipLayout::default()
+        },
+    );
+    // bayan-opc already refuses them: the end record must end the file.
+    assert!(scan(&bytes, &Limits::DEFAULT).is_err());
+    assert_refused_only(&bytes, Rejection::PackageRefused);
+}
+
+#[test]
+fn structures_that_hold_free_form_bytes() {
+    let entries = rich().entries();
+    let mut commented = entries.clone();
+    commented.get_mut(2).unwrap().comment = b"any bytes".to_vec();
+    for bytes in [
+        zip_with(
+            &entries,
+            &ZipLayout {
+                comment: b"{\\rtf1 comment}".to_vec(),
+                ..ZipLayout::default()
+            },
+        ),
+        zip(&commented),
+        zip_with(
+            &entries,
+            &ZipLayout {
+                signature: Some(b"any bytes".to_vec()),
+                ..ZipLayout::default()
+            },
+        ),
+        zip_with(
+            &entries,
+            &ZipLayout {
+                zip64: true,
+                zip64_data: vec![1, 0, 4, 0, 9, 9, 9, 9],
+                ..ZipLayout::default()
+            },
+        ),
+    ] {
+        scan(&bytes, &Limits::DEFAULT).unwrap();
+        assert_refused_only(&bytes, Rejection::ZipFreeFormBytes);
+    }
+}
+
+#[test]
+fn entries_that_are_not_parts_or_do_not_decompress() {
+    // A letter written percent-encoded makes no part name: bayan-opc ignores the entry, so only another program would read it.
+    let mut entries = rich().entries();
+    let mut copy = ZipEntry::deflated("word/%64ocument.xml", document_xml("<w:p/>").as_bytes());
+    copy.local_name = None;
+    entries.push(copy);
+    let bytes = zip(&entries);
+    scan(&bytes, &Limits::DEFAULT).unwrap();
+    assert_refused_only(&bytes, Rejection::EntryNotPart);
+    // A picture whose checksum is wrong: nothing reads pictures, but every entry must decompress.
+    let mut entries = rich().entries();
+    let picture = entries
+        .iter_mut()
+        .find(|entry| entry.name == b"word/media/image1.png")
+        .unwrap();
+    picture.crc32 ^= 1;
+    let bytes = zip(&entries);
+    scan(&bytes, &Limits::DEFAULT).unwrap();
+    assert_refused_only(&bytes, Rejection::PackageRefused);
+    // A folder whose data is a compressed stream of nothing followed by other bytes.
+    let mut entries = rich().entries();
+    let mut folder = ZipEntry::deflated("word/media/", b"");
+    folder.data.extend_from_slice(b"{\\rtf1 hidden}");
+    folder.compressed_size = u32::try_from(folder.data.len()).unwrap();
+    entries.push(folder);
+    let bytes = zip(&entries);
+    scan(&bytes, &Limits::DEFAULT).unwrap();
+    assert_refused_only(&bytes, Rejection::PackageRefused);
+}
+
+// What the scanner refuses.
+
+#[test]
+fn what_the_scanner_refuses_is_refused() {
+    let mut ole = vec![0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+    ole.resize(4096, 0);
+    assert_refused_only(&ole, Rejection::CompoundFile);
+    for (content_type, reason) in [
+        (
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml",
+            Rejection::Template,
+        ),
+        (
+            "application/vnd.ms-word.document.macroEnabled.main+xml",
+            Rejection::MacroEnabled,
+        ),
+        (
+            "application/vnd.ms-word.template.macroEnabledTemplate.main+xml",
+            Rejection::Template,
+        ),
+        (
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml",
+            Rejection::NotWordprocessing,
+        ),
+    ] {
+        let docx = Docx::with_main(content_type, document_xml("<w:p/>").as_bytes());
+        assert_refused_only(&docx.bytes(), reason);
+    }
+    let doctype = br#"<?xml version="1.0"?><!DOCTYPE d [<!ENTITY x "y">]><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>"#;
+    assert_refused_only(
+        &Docx::with_main(DOCUMENT_TYPE, doctype).bytes(),
+        Rejection::XmlRefused,
+    );
+    let small = Limits {
+        max_package_size: 100,
+        ..Limits::DEFAULT
+    };
+    assert_eq!(
+        vet(&rich().bytes(), &small),
+        BTreeSet::from([Rejection::TooLarge])
+    );
+    assert_refused_only(b"not a package at all", Rejection::PackageRefused);
+}
+
+#[test]
+fn xml_parts_that_the_scanner_does_not_read_are_read_too() {
+    // The glossary document and a custom XML part, which the tagger does not read, with a document type declaration.
+    let doctype = br#"<!DOCTYPE d [<!ENTITY x "y">]><d/>"#;
+    let docx = Docx::new("<w:p/>").typed_part(
+        "word/document.xml",
+        "customXml/item1.xml",
+        &rel::of("customXml"),
+        "application/xml",
+        doctype,
+    );
+    scan(&docx.bytes(), &Limits::DEFAULT).unwrap();
+    assert_refused_only(&docx.bytes(), Rejection::XmlRefused);
+}
+
+// Macros.
+
+#[test]
+fn macros_by_relationship_or_by_content_type_and_their_bindings() {
+    let vba = Docx::new("<w:p/>").typed_part(
+        "word/document.xml",
+        "word/vbaProject.bin",
+        ms::VBA_PROJECT,
+        "application/vnd.ms-office.vbaProject",
+        b"\xd0\xcf\x11\xe0",
+    );
+    assert_refused(&vba.bytes(), Rejection::Macros);
+    // By its content type alone, with no relationship to it.
+    for content_type in [
+        "application/vnd.ms-office.vbaProject",
+        "application/vnd.ms-word.vbaData+xml",
+        "application/vnd.ms-word.keyMapCustomizations+xml",
+        "application/vnd.ms-word.attachedToolbars",
+    ] {
+        let docx = Docx::new("<w:p/>").loose_part("word/extra.bin", content_type, b"x");
+        assert_refused_only(&docx.bytes(), Rejection::Macros);
+    }
+    // By their relationships alone, whatever the parts' content types: key bindings and a ribbon whose controls name macros.
+    for rel_type in [ms::KEY_MAP, ms::RIBBON] {
+        let docx = Docx::new("<w:p/>").typed_part(
+            "word/document.xml",
+            "word/customizations.xml",
+            rel_type,
+            "application/xml",
+            b"<x/>",
+        );
+        assert_refused_only(&docx.bytes(), Rejection::Macros);
+    }
+    let form_field = r#"<w:p><w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:name w:val="Text1"/><w:entryMacro w:val="Run"/></w:ffData></w:fldChar></w:r><w:r><w:instrText>FORMTEXT</w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
+    assert_refused_only(&body(form_field), Rejection::Macros);
+    assert_refused_only(
+        &body(&form_field.replace("entryMacro", "exitMacro")),
+        Rejection::Macros,
+    );
+    assert_accepted(&body(
+        &form_field.replace(r#"<w:entryMacro w:val="Run"/>"#, ""),
+    ));
+}
+
+// External relationships.
+
+#[test]
+fn every_external_relationship_is_refused_wherever_it_is() {
+    let settings = format!(r#"<w:settings {W}/>"#);
+    let web_settings = format!(r#"<w:webSettings {W}/>"#);
+    let header = format!(r#"<w:hdr {W}><w:p/></w:hdr>"#);
+    let base = || {
+        Docx::new("<w:p/>")
+            .typed_part(
+                "word/document.xml",
+                "word/settings.xml",
+                &rel::of("settings"),
+                SETTINGS_TYPE,
+                settings.as_bytes(),
+            )
+            .typed_part(
+                "word/document.xml",
+                "word/webSettings.xml",
+                &rel::of("webSettings"),
+                WEB_SETTINGS_TYPE,
+                web_settings.as_bytes(),
+            )
+            .typed_part(
+                "word/document.xml",
+                "word/header1.xml",
+                &rel::of("header"),
+                HEADER_TYPE,
+                header.as_bytes(),
+            )
+    };
+    let target = "file:///C:/missing/target.docx";
+    for (source, rel_type, also) in [
+        ("word/document.xml", rel::of("hyperlink"), None),
+        ("word/document.xml", rel::of("image"), None),
+        (
+            "word/document.xml",
+            rel::of("oleObject"),
+            Some(Rejection::EmbeddedObject),
+        ),
+        (
+            "word/document.xml",
+            rel::of("subDocument"),
+            Some(Rejection::SubdocumentOrFrame),
+        ),
+        ("word/settings.xml", rel::of("attachedTemplate"), None),
+        (
+            "word/settings.xml",
+            rel::of("mailMergeSource"),
+            Some(Rejection::MailMerge),
+        ),
+        (
+            "word/webSettings.xml",
+            rel::of("frame"),
+            Some(Rejection::SubdocumentOrFrame),
+        ),
+        ("word/header1.xml", rel::of("hyperlink"), None),
+        ("", rel::of("hyperlink"), None),
+        // The relationships part of a part that the package does not have.
+        ("word/missing.xml", rel::of("hyperlink"), None),
+        ("word/document.xml", "urn:example:any-type".to_owned(), None),
+    ] {
+        let docx = base().relationship(source, &rel_type, target, true);
+        let mut expected = BTreeSet::from([Rejection::ExternalRelationship]);
+        expected.extend(also);
+        assert_eq!(reasons(&docx.bytes()), expected, "{source} {rel_type}");
+    }
+    assert_accepted(&base().bytes());
+}
+
+// Embedded objects and ActiveX controls.
+
+#[test]
+fn embedded_and_linked_objects() {
+    for markup in [
+        r#"<w:p><w:r><w:object><v:shape id="s"/><o:OLEObject Type="Embed" ProgID="Excel.Sheet.12" ShapeID="s" r:id="rId9"/></w:object></w:r></w:p>"#,
+        r#"<w:p><w:r><w:pict><o:OLEObject Type="Link" ProgID="Word.Document.12"/></w:pict></w:r></w:p>"#,
+        r#"<w:p><w:r><w:objectEmbed w:progId="Package"/></w:r></w:p>"#,
+        r#"<w:p><w:r><w:objectLink w:progId="Package"/></w:r></w:p>"#,
+    ] {
+        assert_refused_only(&body(markup), Rejection::EmbeddedObject);
+    }
+    // Strict's spelling of WordprocessingML.
+    let strict = br#"<w:document xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main"><w:body><w:p><w:r><w:object><w:objectEmbed w:progId="Package"/></w:object></w:r></w:p></w:body></w:document>"#;
+    assert_refused_only(
+        &Docx::with_main(DOCUMENT_TYPE, strict).bytes(),
+        Rejection::EmbeddedObject,
+    );
+    // The object's part, by relationship or content type.
+    let ole = Docx::new("<w:p/>").typed_part(
+        "word/document.xml",
+        "word/embeddings/oleObject1.bin",
+        &rel::of("oleObject"),
+        "application/vnd.openxmlformats-officedocument.oleObject",
+        b"\xd0\xcf\x11\xe0",
+    );
+    assert_refused_only(&ole.bytes(), Rejection::EmbeddedObject);
+    // A chart's data workbook: an embedded package, even though the chart itself is accepted.
+    let chart = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><c:chart/><c:externalData r:id="rId1"/></c:chartSpace>"#;
+    let workbook = Docx::new("<w:p/>")
+        .typed_part(
+            "word/document.xml",
+            "word/charts/chart1.xml",
+            &rel::of("chart"),
+            CHART_TYPE,
+            chart.as_bytes(),
+        )
+        .typed_part(
+            "word/charts/chart1.xml",
+            "word/embeddings/Workbook1.xlsx",
+            &rel::of("package"),
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            b"PK\x03\x04",
+        );
+    assert_refused_only(&workbook.bytes(), Rejection::EmbeddedObject);
+}
+
+#[test]
+fn activex_controls() {
+    assert_refused_only(
+        &body(
+            r#"<w:p><w:r><w:pict><v:shape id="c"/><w:control r:id="rId9" w:name="CheckBox1" w:shapeid="c"/></w:pict></w:r></w:p>"#,
+        ),
+        Rejection::ActiveX,
+    );
+    let control = Docx::new("<w:p/>")
+        .typed_part(
+            "word/document.xml",
+            "word/activeX/activeX1.xml",
+            &rel::of("control"),
+            "application/vnd.ms-office.activeX+xml",
+            b"<ax:ocx xmlns:ax=\"http://schemas.microsoft.com/office/2006/activeX\"/>",
+        )
+        .typed_part(
+            "word/activeX/activeX1.xml",
+            "word/activeX/activeX1.bin",
+            ms::ACTIVEX_BINARY,
+            "application/vnd.ms-office.activeX",
+            b"\x00",
+        );
+    assert_refused_only(&control.bytes(), Rejection::ActiveX);
+}
+
+// Fields.
+
+/// The story parts of a document, each with `paragraph` in it, and the part's name.
+fn in_every_story(paragraph: &str) -> Vec<(&'static str, Vec<u8>)> {
+    let part = |name: &str, rel_type: &str, content_type: &str, xml: String| {
+        Docx::new("<w:p/>")
+            .typed_part(
+                "word/document.xml",
+                name,
+                rel_type,
+                content_type,
+                xml.as_bytes(),
+            )
+            .bytes()
+    };
+    vec![
+        ("main document", body(paragraph)),
+        (
+            "header",
+            part(
+                "word/header1.xml",
+                &rel::of("header"),
+                HEADER_TYPE,
+                format!("<w:hdr {STORY}>{paragraph}</w:hdr>"),
+            ),
+        ),
+        (
+            "footer",
+            part(
+                "word/footer1.xml",
+                &rel::of("footer"),
+                FOOTER_TYPE,
+                format!("<w:ftr {STORY}>{paragraph}</w:ftr>"),
+            ),
+        ),
+        (
+            "footnotes",
+            part(
+                "word/footnotes.xml",
+                &rel::of("footnotes"),
+                FOOTNOTES_TYPE,
+                format!(
+                    r#"<w:footnotes {STORY}><w:footnote w:id="1">{paragraph}</w:footnote></w:footnotes>"#
+                ),
+            ),
+        ),
+        (
+            "endnotes",
+            part(
+                "word/endnotes.xml",
+                &rel::of("endnotes"),
+                ENDNOTES_TYPE,
+                format!(
+                    r#"<w:endnotes {STORY}><w:endnote w:id="1">{paragraph}</w:endnote></w:endnotes>"#
+                ),
+            ),
+        ),
+        (
+            "comments",
+            part(
+                "word/comments.xml",
+                &rel::of("comments"),
+                COMMENTS_TYPE,
+                format!(
+                    r#"<w:comments {STORY}><w:comment w:id="0">{paragraph}</w:comment></w:comments>"#
+                ),
+            ),
+        ),
+        (
+            "glossary document",
+            part(
+                "word/glossary/document.xml",
+                &rel::of("glossaryDocument"),
+                GLOSSARY_TYPE,
+                format!(
+                    "<w:glossaryDocument {STORY}><w:docParts><w:docPart><w:docPartBody>{paragraph}</w:docPartBody></w:docPart></w:docParts></w:glossaryDocument>"
+                ),
+            ),
+        ),
+        (
+            "text box",
+            body(&format!(
+                r#"<w:p><w:r><w:pict><v:shape><v:textbox><w:txbxContent>{paragraph}</w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>"#
+            )),
+        ),
+    ]
+}
+
+#[test]
+fn fields_that_fetch_or_run_something_wherever_they_are() {
+    for name in ACTIVE {
+        let instruction = format!("{name} \"x\" \"y\"");
+        for (story, bytes) in in_every_story(&complex(&[&instruction])) {
+            assert_refused_only_named(&bytes, Rejection::ActiveField(name), story);
+        }
+        for (story, bytes) in in_every_story(&simple(&instruction.replace('"', "&quot;"))) {
+            assert_refused_only_named(&bytes, Rejection::ActiveField(name), story);
+        }
+    }
+    // Accepted types are accepted in every story.
+    for (story, bytes) in in_every_story(&complex(&["PAGE"])) {
+        let found = reasons(&bytes);
+        assert!(found.is_empty(), "{story}: {found:?}");
+    }
+}
+
+#[track_caller]
+fn assert_refused_only_named(bytes: &[u8], reason: Rejection, story: &str) {
+    assert_eq!(reasons(bytes), BTreeSet::from([reason]), "{story}");
+}
+
+#[test]
+fn field_types_in_any_case_and_split_over_runs() {
+    assert_refused_only(
+        &body(&complex(&[" dd", "EAu", "To \"x\" \"y\""])),
+        Rejection::ActiveField("DDEAUTO"),
+    );
+    assert_refused_only(
+        &body(&complex(&["  ", "\tIncludeText", " \"x\""])),
+        Rejection::ActiveField("INCLUDETEXT"),
+    );
+    assert_refused_only(
+        &body(&simple(" includePicture &quot;x&quot; \\d")),
+        Rejection::ActiveField("INCLUDEPICTURE"),
+    );
+    // A field that never ends is classified when its part ends.
+    assert_refused_only(
+        &body(
+            r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>DDE x y</w:instrText></w:r></w:p>"#,
+        ),
+        Rejection::ActiveField("DDE"),
+    );
+}
+
+#[test]
+fn unknown_field_types() {
+    // A bookmark's name, which Word reads as a REF field without its keyword, and names of no field at all.
+    for instruction in [
+        "Bookmark1",
+        "NOTAFIELD x",
+        "",
+        "\\* MERGEFORMAT",
+        "PAGE2",
+        "m:userContent",
+    ] {
+        assert_refused_only(&body(&complex(&[instruction])), Rejection::UnknownField);
+    }
+}
+
+#[test]
+fn a_field_whose_type_another_field_produces() {
+    // { { QUOTE "DDE" } "x" "y" }: the instruction begins with a field.
+    let leading = r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> </w:instrText></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>QUOTE "DDE"</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:instrText>DDE</w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:instrText xml:space="preserve"> "x" "y"</w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
+    assert_refused(&body(leading), Rejection::ComputedFieldType);
+    // { DD{ QUOTE "E" } "x" "y" }: a field inside the type's first word.
+    let inside = r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>DD</w:instrText></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>QUOTE "E"</w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:instrText xml:space="preserve"> "x" "y"</w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
+    assert_refused(&body(inside), Rejection::ComputedFieldType);
+    // A simple field at the start of a complex field's instruction.
+    let simple_first = r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:fldSimple w:instr="QUOTE 68 68 69"><w:r><w:instrText>DDE</w:instrText></w:r></w:fldSimple><w:r><w:instrText xml:space="preserve"> "x" "y"</w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
+    assert_refused(&body(simple_first), Rejection::ComputedFieldType);
+}
+
+#[test]
+fn links_within_the_document_only() {
+    assert_accepted(&body(&complex(&["HYPERLINK \\l \"_Toc1\" \\o \"tip\""])));
+    assert_accepted(&body(&simple("HYPERLINK \\l &quot;_Toc1&quot;")));
+    assert_refused_only(
+        &body(&complex(&["HYPERLINK \"https://example.invalid/\""])),
+        Rejection::OutsideLink,
+    );
+    assert_refused_only(
+        &body(&simple("HYPERLINK &quot;\\\\\\\\server\\\\share&quot;")),
+        Rejection::OutsideLink,
+    );
+    // A link whose target another field produces.
+    let computed = r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve">HYPERLINK </w:instrText></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>REF address</w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
+    assert_refused_only(&body(computed), Rejection::OutsideLink);
+}
+
+#[test]
+fn tracked_changes_cannot_hide_a_field_type() {
+    // As it was: DDEAUTO, deleted; as it reads now: PAGE, inserted. Rejecting the changes would bring DDEAUTO back.
+    let deleted = r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:del w:id="1" w:author="A"><w:r><w:delInstrText>DDEAUTO x y</w:delInstrText></w:r></w:del><w:ins w:id="2" w:author="A"><w:r><w:instrText>PAGE</w:instrText></w:r></w:ins><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
+    assert_refused_only(&body(deleted), Rejection::ActiveField("DDEAUTO"));
+    // As it reads now: DDEAUTO, inserted before a deleted PAGE.
+    let inserted = r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:ins w:id="1" w:author="A"><w:r><w:instrText>DDEAUTO x y</w:instrText></w:r></w:ins><w:del w:id="2" w:author="A"><w:r><w:delInstrText>PAGE</w:delInstrText></w:r></w:del><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
+    assert_refused_only(&body(inserted), Rejection::ActiveField("DDEAUTO"));
+    // A move's source and destination count like a deletion and an insertion.
+    let moved = r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:moveFrom w:id="1" w:author="A"><w:r><w:instrText>LINK x y z</w:instrText></w:r></w:moveFrom><w:moveTo w:id="2" w:author="A"><w:r><w:instrText>PAGE</w:instrText></w:r></w:moveTo><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
+    assert_refused_only(&body(moved), Rejection::ActiveField("LINK"));
+}
+
+#[test]
+fn markup_compatibility_cannot_split_or_hide_a_field() {
+    // Instruction text in the branches for a field that began outside them: Word reads one branch, the check all of them.
+    let split = r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><mc:AlternateContent><mc:Choice Requires="w14"><w:r><w:instrText xml:space="preserve">PAGE </w:instrText></w:r></mc:Choice><mc:Fallback><w:r><w:instrText>DDEAUTO x y</w:instrText></w:r></mc:Fallback></mc:AlternateContent><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
+    assert_refused(&body(split), Rejection::SplitField);
+    // A field that begins in one branch and ends after it.
+    let unended = r#"<w:p><mc:AlternateContent><mc:Choice Requires="w14"><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>PAGE</w:instrText></w:r></mc:Choice><mc:Fallback/></mc:AlternateContent><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
+    assert_refused_only(&body(unended), Rejection::SplitField);
+    // A dangerous field in the branch Word may not take is refused all the same.
+    let fallback = r#"<w:p><mc:AlternateContent><mc:Choice Requires="w14"><w:r><w:t>x</w:t></w:r></mc:Choice><mc:Fallback><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>INCLUDETEXT x</w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></mc:Fallback></mc:AlternateContent></w:p>"#;
+    assert_refused_only(&body(fallback), Rejection::ActiveField("INCLUDETEXT"));
+    // A field that begins in a simple field's result and ends after it.
+    let result = r#"<w:p><w:fldSimple w:instr="PAGE"><w:r><w:fldChar w:fldCharType="begin"/></w:r></w:fldSimple><w:r><w:instrText>PAGE</w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
+    assert_refused(&body(result), Rejection::SplitField);
+}
+
+/// A paragraph with a complex field whose code is `code`, markup and all, ended without a result.
+fn field_around(code: &str) -> String {
+    format!(
+        r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r>{code}<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#
+    )
+}
+
+/// A run with instruction text.
+fn instruction(text: &str) -> String {
+    format!(r#"<w:r><w:instrText xml:space="preserve">{text}</w:instrText></w:r>"#)
+}
+
+#[test]
+fn a_field_stays_within_one_story() {
+    let text_box = |inside: &str| {
+        format!(
+            r#"<w:r><w:pict><v:shape><v:textbox><w:txbxContent><w:p>{inside}</w:p></w:txbxContent></v:textbox></v:shape></w:pict></w:r>"#
+        )
+    };
+    // A text box is a story of its own: for Word, the instruction text in it is no part of the field outside it, whose type would be DDE.
+    let before = field_around(&format!(
+        "{}{}",
+        text_box(&instruction("PAGE ")),
+        instruction("DDE x y")
+    ));
+    assert_refused(&body(&before), Rejection::UnreadableField);
+    let after = field_around(&format!(
+        "{}{}",
+        instruction("PAGE "),
+        text_box(&instruction("\\* MERGEFORMAT"))
+    ));
+    assert_refused_only(&body(&after), Rejection::SplitField);
+    // A field that begins in one footnote and ends in the next.
+    let notes = format!(
+        r#"<w:footnotes {STORY}><w:footnote w:id="1"><w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r>{}</w:p></w:footnote><w:footnote w:id="2"><w:p><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:footnote></w:footnotes>"#,
+        instruction("PAGE ")
+    );
+    let docx = Docx::new("<w:p/>").typed_part(
+        "word/document.xml",
+        "word/footnotes.xml",
+        &rel::of("footnotes"),
+        FOOTNOTES_TYPE,
+        notes.as_bytes(),
+    );
+    assert_refused_only(&docx.bytes(), Rejection::SplitField);
+    // Across table cells, whose rows tracked changes can insert or delete as a whole.
+    let cells = format!(
+        r#"<w:tbl><w:tr><w:tc><w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r>{}</w:p></w:tc><w:tc><w:p><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:tc></w:tr></w:tbl>"#,
+        instruction("PAGE ")
+    );
+    assert_refused_only(&body(&cells), Rejection::SplitField);
+    // A whole field in a cell, a text box or a content control is fine.
+    let whole = field_around(&instruction("PAGE"));
+    assert_accepted(&body(&format!(
+        r#"<w:tbl><w:tr><w:tc>{whole}</w:tc></w:tr></w:tbl>"#
+    )));
+    assert_accepted(&body(&format!(
+        "<w:p>{}</w:p>",
+        text_box(
+            &complex(&["PAGE"])
+                .replace("<w:p>", "")
+                .replace("</w:p>", "")
+        )
+    )));
+    assert_accepted(&body(&format!(
+        "<w:sdt><w:sdtPr/><w:sdtContent>{whole}</w:sdtContent></w:sdt>"
+    )));
+}
+
+#[test]
+fn markup_that_word_may_leave_out_cannot_hold_part_of_a_field() {
+    // An element of a namespace that Word may ignore, content and all: Word would read DDE as the type.
+    let ignorable = format!(
+        r#"<w:p xmlns:x="urn:example:extension" mc:Ignorable="x"><w:r><w:fldChar w:fldCharType="begin"/></w:r><x:wrapper>{}</x:wrapper>{}<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+        instruction("PAGE "),
+        instruction("DDE x y")
+    );
+    assert_refused(&body(&ignorable), Rejection::UnreadableField);
+    // After the type, the field's end in such an element.
+    let end = format!(
+        r#"<w:p xmlns:x="urn:example:extension" mc:Ignorable="x"><w:r><w:fldChar w:fldCharType="begin"/></w:r>{}<x:wrapper><w:r><w:fldChar w:fldCharType="end"/></w:r></x:wrapper></w:p>"#,
+        instruction("PAGE ")
+    );
+    assert_refused_only(&body(&end), Rejection::SplitField);
+    // A content control that Word may fill in with other content.
+    let control = format!(
+        r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r>{}<w:sdt><w:sdtPr/><w:sdtContent><w:r><w:fldChar w:fldCharType="end"/></w:r></w:sdtContent></w:sdt></w:p>"#,
+        instruction("PAGE ")
+    );
+    assert_refused_only(&body(&control), Rejection::SplitField);
+}
+
+#[test]
+fn a_field_type_is_written_with_instruction_text_only() {
+    // Text that is not instruction text, before the type has ended: Word may read it as part of the type.
+    for markup in [
+        r#"<w:r><w:t xml:space="preserve">DDE </w:t></w:r>"#,
+        r#"<w:r><w:instrText>DD</w:instrText><w:t>E</w:t></w:r>"#,
+        r#"<w:r><w:tab/></w:r>"#,
+        r#"<w:r><w:sym w:font="Arial" w:char="0044"/></w:r>"#,
+        r#"<w:r><w:noBreakHyphen/></w:r>"#,
+        r#"<w:hyperlink w:anchor="x"><w:r><w:instrText>DDE</w:instrText></w:r></w:hyperlink>"#,
+        r#"<w:sdt><w:sdtContent><w:r><w:instrText>DDE</w:instrText></w:r></w:sdtContent></w:sdt>"#,
+        "</w:p><w:p>",
+    ] {
+        let field = field_around(&format!("{markup}{}", instruction(" PAGE")));
+        assert_refused(&body(&field), Rejection::UnreadableField);
+    }
+    // An element inside instruction text.
+    let inside = field_around(r#"<w:r><w:instrText>PAGE<w:t>x</w:t></w:instrText></w:r>"#);
+    assert_refused(&body(&inside), Rejection::UnreadableField);
+    // Markup that holds no characters, and tracked changes, are fine before the type has ended: PAGE both with and without the changes.
+    let markers = field_around(&format!(
+        r#"<w:bookmarkStart w:id="0" w:name="x"/><w:proofErr w:type="spellStart"/><w:r><w:rPr><w:b/><w:rStyle w:val="Strong"/></w:rPr><w:lastRenderedPageBreak/><w:instrText xml:space="preserve"> PA</w:instrText></w:r><w:bookmarkEnd w:id="0"/><w:ins w:id="1" w:author="A">{}</w:ins><w:del w:id="2" w:author="A"><w:r><w:delInstrText>G</w:delInstrText></w:r></w:del>{}"#,
+        instruction("G"),
+        instruction("E \\* MERGEFORMAT ")
+    ));
+    assert_accepted(&body(&markers));
+    // After the type has ended, other text in the code only changes the arguments of an inert field.
+    assert_accepted(&body(&field_around(&format!(
+        r#"{}<w:r><w:t>x</w:t><w:tab/></w:r>"#,
+        instruction("PAGE ")
+    ))));
+    // A link's whole code counts: its address could be written there.
+    let link = field_around(&format!(
+        r#"{}<w:r><w:t>https://example.invalid/</w:t></w:r>"#,
+        instruction("HYPERLINK \\l \"x\" ")
+    ));
+    assert_refused_only(&body(&link), Rejection::UnreadableField);
+}
+
+#[test]
+fn content_that_word_fills_in_from_custom_xml_data() {
+    // Word 2013's data binding fills a rich text content control with a whole document kept, escaped, in a custom XML part.
+    let rich = r#"<w:sdt><w:sdtPr><w15:dataBinding xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" w:xpath="/root[1]/content[1]" w:storeItemID="{00000000-0000-0000-0000-000000000000}"/><w:richText/></w:sdtPr><w:sdtContent><w:p/></w:sdtContent></w:sdt>"#;
+    assert_refused_only(&body(rich), Rejection::DataBinding);
+    // The older data binding fills in plain text only.
+    let plain = r#"<w:sdt><w:sdtPr><w:dataBinding w:xpath="/root[1]/title[1]" w:storeItemID="{00000000-0000-0000-0000-000000000000}"/><w:text/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>Title</w:t></w:r></w:p></w:sdtContent></w:sdt>"#;
+    assert_accepted(&body(plain));
+}
+
+#[test]
+fn fields_the_check_cannot_read() {
+    for markup in [
+        r#"<w:p><w:r><w:fldChar w:fldCharType="Begin"/></w:r><w:r><w:instrText>DDE x y</w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+        r#"<w:p><w:r><w:fldChar/></w:r></w:p>"#,
+        r#"<w:p><w:r><w:fldChar w:fldCharType="begin" fldCharType="end"/></w:r></w:p>"#,
+        r#"<w:p><w:fldSimple><w:r><w:t>x</w:t></w:r></w:fldSimple></w:p>"#,
+    ] {
+        assert_refused(&body(markup), Rejection::UnreadableField);
+    }
+    let begin = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve">IF </w:instrText></w:r>"#;
+    let deep = format!("<w:p>{}</w:p>", begin.repeat(100));
+    assert_refused(&body(&deep), Rejection::UnreadableField);
+    // An unqualified fldCharType, which some programs write, is read like the qualified one.
+    assert_refused_only(
+        &body(
+            r#"<w:p><w:r><w:fldChar fldCharType="begin"/></w:r><w:r><w:instrText>DDE x y</w:instrText></w:r><w:r><w:fldChar fldCharType="end"/></w:r></w:p>"#,
+        ),
+        Rejection::ActiveField("DDE"),
+    );
+}
+
+// altChunk, fonts, signatures.
+
+#[test]
+fn alt_chunks() {
+    let docx = Docx::new(r#"<w:altChunk r:id="rId9"/>"#).typed_part(
+        "word/document.xml",
+        "word/afchunk.htm",
+        &rel::of("aFChunk"),
+        "text/html",
+        b"<html><body>x</body></html>",
+    );
+    assert_refused_only(&docx.bytes(), Rejection::AltChunk);
+    assert_refused_only(&body(r#"<w:altChunk r:id="rId9"/>"#), Rejection::AltChunk);
+}
+
+#[test]
+fn embedded_fonts_and_the_setting_that_embeds_them() {
+    let fonts = |font: &str| {
+        format!(r#"<w:fonts {STORY}><w:font w:name="Calibri">{font}</w:font></w:fonts>"#)
+    };
+    for element in [
+        "embedRegular",
+        "embedBold",
+        "embedItalic",
+        "embedBoldItalic",
+    ] {
+        let table = fonts(&format!(
+            r#"<w:{element} r:id="rId1" w:fontKey="{{00000000-0000-0000-0000-000000000000}}"/>"#
+        ));
+        let docx = Docx::new("<w:p/>").typed_part(
+            "word/document.xml",
+            "word/fontTable.xml",
+            &rel::of("fontTable"),
+            FONT_TABLE_TYPE,
+            table.as_bytes(),
+        );
+        assert_refused_only(&docx.bytes(), Rejection::EmbeddedFonts);
+    }
+    let font = Docx::new("<w:p/>")
+        .typed_part(
+            "word/document.xml",
+            "word/fontTable.xml",
+            &rel::of("fontTable"),
+            FONT_TABLE_TYPE,
+            fonts("").as_bytes(),
+        )
+        .typed_part(
+            "word/fontTable.xml",
+            "word/fonts/font1.odttf",
+            &rel::of("font"),
+            "application/vnd.openxmlformats-officedocument.obfuscatedFont",
+            b"\x00\x01",
+        );
+    assert_refused_only(&font.bytes(), Rejection::EmbeddedFonts);
+    let settings = |setting: &str| {
+        Docx::new("<w:p/>")
+            .typed_part(
+                "word/document.xml",
+                "word/settings.xml",
+                &rel::of("settings"),
+                SETTINGS_TYPE,
+                format!("<w:settings {W}>{setting}</w:settings>").as_bytes(),
+            )
+            .bytes()
+    };
+    for on in [
+        "<w:embedTrueTypeFonts/>",
+        r#"<w:embedTrueTypeFonts w:val="1"/>"#,
+        r#"<w:embedTrueTypeFonts w:val="true"/>"#,
+        r#"<w:embedTrueTypeFonts w:val="on"/>"#,
+    ] {
+        assert_refused_only(&settings(on), Rejection::EmbeddedFonts);
+    }
+    for off in [
+        r#"<w:embedTrueTypeFonts w:val="0"/>"#,
+        r#"<w:embedTrueTypeFonts w:val="false"/>"#,
+        r#"<w:embedTrueTypeFonts w:val="off"/>"#,
+    ] {
+        assert_accepted(&settings(off));
+    }
+}
+
+#[test]
+fn digital_signatures_and_signature_lines() {
+    let signed = Docx::new("<w:p/>")
+        .typed_part("", "_xmlsignatures/origin.sigs", "http://schemas.openxmlformats.org/package/2006/relationships/digital-signature/origin", "application/vnd.openxmlformats-package.digital-signature-origin", b"")
+        .typed_part("_xmlsignatures/origin.sigs", "_xmlsignatures/sig1.xml", "http://schemas.openxmlformats.org/package/2006/relationships/digital-signature/signature", "application/vnd.openxmlformats-package.digital-signature-xmlsignature+xml", b"<Signature xmlns=\"http://www.w3.org/2000/09/xmldsig#\"/>");
+    assert_refused_only(&signed.bytes(), Rejection::DigitalSignature);
+    assert_refused_only(
+        &body(
+            r#"<w:p><w:r><w:pict><v:shape><o:signatureline v:ext="edit" id="{00000000-0000-0000-0000-000000000000}" provid="{00000000-0000-0000-0000-000000000000}" issignatureline="t"/></v:shape></w:pict></w:r></w:p>"#,
+        ),
+        Rejection::DigitalSignature,
+    );
+}
+
+// Other parts, relationships and markup.
+
+#[test]
+fn parts_of_kinds_the_check_does_not_accept() {
+    let part = |content_type: &str| {
+        Docx::new("<w:p/>")
+            .typed_part(
+                "word/document.xml",
+                "word/media/item.bin",
+                &rel::of("image"),
+                content_type,
+                b"x",
+            )
+            .bytes()
+    };
+    assert_refused_only(&part("image/svg+xml"), Rejection::SvgPicture);
+    assert_refused_only(&part("IMAGE/SVG+XML"), Rejection::SvgPicture);
+    assert_refused_only(&part("application/x-unknown"), Rejection::UnacceptedPart);
+    assert_refused_only(&part("text/xml"), Rejection::UnacceptedPart);
+    assert_refused_only(&part("image/png; charset=x"), Rejection::UnacceptedPart);
+    assert_refused_only(&part("model/gltf-binary"), Rejection::UnacceptedPart);
+    assert_accepted(&part("image/png"));
+    assert_accepted(&part("IMAGE/x-EMF"));
+    let add_in = Docx::new("<w:p/>").typed_part("", "word/webextensions/webextension1.xml", ms::WEB_EXTENSION, "application/vnd.ms-office.webextension+xml", b"<we:webextension xmlns:we=\"http://schemas.microsoft.com/office/webextensions/webextension/2010/11\"/>");
+    assert_refused_only(&add_in.bytes(), Rejection::WebExtension);
+    let printer = Docx::new("<w:p/>").typed_part(
+        "word/document.xml",
+        "word/printerSettings/printerSettings1.bin",
+        &rel::of("printerSettings"),
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.printerSettings",
+        b"\x00",
+    );
+    assert_refused_only(&printer.bytes(), Rejection::PrinterSettings);
+    // A part without a content type.
+    let mut entries = Docx::new("<w:p/>").entries();
+    entries.push(ZipEntry::stored("word/untyped", b"x"));
+    assert_refused_only(&zip(&entries), Rejection::UnacceptedPart);
+}
+
+#[test]
+fn relationships_the_check_does_not_accept() {
+    let docx = |rel_type: &str, target: &str| {
+        Docx::new("<w:p/>")
+            .relationship("word/document.xml", rel_type, target, false)
+            .bytes()
+    };
+    assert_refused_only(
+        &docx("urn:example:unknown", "document.xml"),
+        Rejection::UnacceptedRelationship,
+    );
+    // Relationship types are compared exactly, as the Open Packaging Conventions say.
+    let styles = rel::of("styles");
+    assert_refused_only(
+        &docx(&styles.to_ascii_lowercase(), "document.xml"),
+        Rejection::UnacceptedRelationship,
+    );
+    assert_accepted(&docx(&styles, "document.xml"));
+    // A hyperlink to a part of the package is no inert kind of relationship either.
+    assert_refused_only(
+        &docx(&rel::of("hyperlink"), "document.xml"),
+        Rejection::UnacceptedRelationship,
+    );
+    // An internal target that is not a part name.
+    for target in ["//server/share/x.png", "C:x.png", "media\\x.png"] {
+        assert_refused_only(
+            &docx(&rel::of("image"), target),
+            Rejection::UnresolvableTarget,
+        );
+    }
+    // A part name the package lacks is harmless: Word finds nothing there.
+    assert_accepted(&docx(&rel::of("image"), "media/missing.png"));
+}
+
+#[test]
+fn markup_that_loads_runs_or_links() {
+    let settings = |markup: &str| {
+        Docx::new("<w:p/>")
+            .typed_part(
+                "word/document.xml",
+                "word/settings.xml",
+                &rel::of("settings"),
+                SETTINGS_TYPE,
+                format!("<w:settings {STORY}>{markup}</w:settings>").as_bytes(),
+            )
+            .bytes()
+    };
+    assert_refused_only(
+        &settings(
+            r#"<w:mailMerge><w:mainDocumentType w:val="formLetters"/><w:query w:val="SELECT * FROM x"/></w:mailMerge>"#,
+        ),
+        Rejection::MailMerge,
+    );
+    assert_refused_only(
+        &settings(
+            r#"<sl:schemaLibrary xmlns:sl="http://schemas.openxmlformats.org/schemaLibrary/2006/main"><sl:schema sl:uri="urn:x" sl:schemaLocation="x.xsd"/></sl:schemaLibrary>"#,
+        ),
+        Rejection::SchemaLibrary,
+    );
+    let web_settings = Docx::new("<w:p/>").typed_part("word/document.xml", "word/webSettings.xml", &rel::of("webSettings"), WEB_SETTINGS_TYPE, format!(r#"<w:webSettings {STORY}><w:frameset><w:frame><w:sourceFileName r:id="rId1"/></w:frame></w:frameset></w:webSettings>"#).as_bytes());
+    assert_refused_only(&web_settings.bytes(), Rejection::SubdocumentOrFrame);
+    assert_refused_only(
+        &body(r#"<w:p><w:subDoc r:id="rId9"/></w:p>"#),
+        Rejection::SubdocumentOrFrame,
+    );
+    assert_refused_only(
+        &body(
+            r#"<w:p><w:r><w:drawing><a:videoFile xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><wp15:webVideoPr xmlns:wp15="http://schemas.microsoft.com/office/word/2012/wordprocessingDrawing" embeddedHtml="x"/></a:videoFile></w:drawing></w:r></w:p>"#,
+        ),
+        Rejection::OnlineVideo,
+    );
+    for link in [
+        r#"<v:shape href="https://example.invalid/"/>"#,
+        r#"<v:imagedata src="https://example.invalid/x.png"/>"#,
+        r#"<v:shape o:href="file:///C:/x.png"/>"#,
+        r#"<a:hlinkClick xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" r:id="" action="ppaction://macro?name=Run"/>"#,
+    ] {
+        assert_refused_only(
+            &body(&format!("<w:p><w:r><w:pict>{link}</w:pict></w:r></w:p>")),
+            Rejection::OutsideLink,
+        );
+    }
+    assert_accepted(&body(
+        r#"<w:p><w:r><w:pict><v:shape href=""/></w:pict></w:r></w:p>"#,
+    ));
+}
+
+#[test]
+fn every_branch_and_every_unknown_element_is_read() {
+    // Inside an element of a namespace the check does not know, which Markup Compatibility can make Word process.
+    let unknown = r#"<w:p><x:wrapper xmlns:x="urn:example:extension"><w:r><w:object><o:OLEObject/></w:object></w:r></x:wrapper></w:p>"#;
+    assert_refused_only(&body(unknown), Rejection::EmbeddedObject);
+    let branch = r#"<w:p><mc:AlternateContent><mc:Choice Requires="w14"><w:r><w:t>x</w:t></w:r></mc:Choice><mc:Fallback><w:r><w:object><o:OLEObject/></w:object></w:r></mc:Fallback></mc:AlternateContent></w:p>"#;
+    assert_refused_only(&body(branch), Rejection::EmbeddedObject);
+}
+
+// The policy.
+
+fn document(tier: Tier, places: &[(&str, &str)]) -> Document {
+    Document {
+        sha256: Sha256::of(b"document"),
+        size: 8,
+        tier,
+        license: "MIT".to_owned(),
+        provenance: places
+            .iter()
+            .map(|(source, path)| Provenance {
+                source: (*source).to_owned(),
+                path: Some((*path).to_owned()),
+            })
+            .collect(),
+        scan: None,
+        page_count: None,
+        ground_truth: GroundTruth::default(),
+        notes: None,
+    }
+}
+
+#[test]
+fn the_policy_keeps_samples_and_private_documents_out() {
+    let samples =
+        Samples::parse("source\tpattern\twhy\nalpha\ttests/samples/*\tfuzzer findings\n").unwrap();
+    let check = |tier, places: &[(&str, &str)]| policy(&document(tier, places), &samples);
+    assert!(check(Tier::T1, &[("alpha", "tests/a.docx")]).is_empty());
+    for path in [
+        "tests/CRASH-1.docx",
+        "fuzzing/a.docx",
+        "tests/Crashes.docx",
+        "a/FuZz/b.docx",
+    ] {
+        assert_eq!(
+            check(Tier::T1, &[("alpha", path)]),
+            BTreeSet::from([Rejection::CrashOrFuzzPath]),
+            "{path}"
+        );
+    }
+    // In any place where the document was found.
+    assert_eq!(
+        check(
+            Tier::T1,
+            &[("alpha", "tests/a.docx"), ("beta", "other/crash/a.docx")]
+        ),
+        BTreeSet::from([Rejection::CrashOrFuzzPath])
+    );
+    assert_eq!(
+        check(Tier::T1, &[("alpha", "tests/samples/x.docx")]),
+        BTreeSet::from([Rejection::SamplePath])
+    );
+    assert_eq!(
+        check(Tier::T1, &[("alpha", "TESTS/Samples/x.docx")]),
+        BTreeSet::from([Rejection::SamplePath])
+    );
+    // A pattern applies to its own source only.
+    assert!(check(Tier::T1, &[("beta", "tests/samples/x.docx")]).is_empty());
+    assert_eq!(
+        check(Tier::T2, &[]),
+        BTreeSet::from([Rejection::PrivateTier])
+    );
+    assert!(check(Tier::T0, &[]).is_empty());
+    assert!(check(Tier::T3, &[("alpha", "tests/hard.docx")]).is_empty());
+}
+
+// No input makes the check panic.
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    #[test]
+    fn arbitrary_bytes_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..2_048)) {
+        let _ = vet(&bytes, &Limits::DEFAULT);
+    }
+
+    #[test]
+    fn damaged_packages_never_panic(
+        changes in proptest::collection::vec((any::<proptest::sample::Index>(), any::<u8>()), 1..16),
+        cut in any::<proptest::sample::Index>(),
+        truncate in any::<bool>(),
+    ) {
+        let mut bytes = rich().bytes();
+        for (at, value) in changes {
+            let index = at.index(bytes.len());
+            if let Some(byte) = bytes.get_mut(index) {
+                *byte = value;
+            }
+        }
+        if truncate {
+            bytes.truncate(cut.index(bytes.len()));
+        }
+        let _ = vet(&bytes, &Limits::DEFAULT);
+    }
+
+    #[test]
+    fn damaged_fields_never_panic(
+        changes in proptest::collection::vec((any::<proptest::sample::Index>(), any::<u8>()), 1..16),
+    ) {
+        let mut xml = document_xml(&format!(
+            "{}{}<w:p><w:fldSimple w:instr=\"HYPERLINK \\l x\"/></w:p>",
+            complex(&["IF ", "1 = 1"]),
+            r#"<w:p><mc:AlternateContent><mc:Choice Requires="w14"><w:ins><w:r><w:fldChar w:fldCharType="begin"/></w:r></w:ins></mc:Choice><mc:Fallback/></mc:AlternateContent></w:p>"#,
+        )).into_bytes();
+        for (at, value) in changes {
+            let index = at.index(xml.len());
+            if let Some(byte) = xml.get_mut(index) {
+                *byte = value;
+            }
+        }
+        let _ = vet(&Docx::with_main(DOCUMENT_TYPE, &xml).bytes(), &Limits::DEFAULT);
+    }
+}

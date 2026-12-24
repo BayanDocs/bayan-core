@@ -1073,3 +1073,167 @@ fn the_environment_stands_in_for_missing_options() {
     let (outcome, _) = run(&elsewhere, &["corpus", "verify"]);
     assert_eq!(outcome, Outcome::Error);
 }
+
+#[test]
+fn vet_writes_both_lists_or_neither() {
+    let corpus = Corpus::new("vet");
+    corpus.add_source();
+    let root = text(&corpus.source).to_owned();
+    let clean = corpus.write("clean.docx", &text_document("Clean"));
+    let linked_document = Docx::new("<w:p/>")
+        .relationship(
+            "word/document.xml",
+            "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
+            "https://example.invalid/",
+            true,
+        )
+        .bytes();
+    let linked = corpus.write("linked.docx", &linked_document);
+    let sample = corpus.write("sub/words.docx", &text_document("Sample"));
+    let crash = corpus.write("Crash-1.docx", &text_document("Crash"));
+    let added = corpus.run(&[
+        "add",
+        "--source",
+        "example",
+        "--root",
+        &root,
+        "--",
+        "clean.docx",
+        "linked.docx",
+        "sub/words.docx",
+        "Crash-1.docx",
+    ]);
+    assert_eq!(added.outcome, Outcome::Success, "{}", added.err);
+    let samples = corpus.folder.join("samples.tsv");
+    fs::write(
+        &samples,
+        "source\tpattern\twhy\nexample\tsub/*\tthe test suite's fuzzer samples\n",
+    )
+    .unwrap();
+    let approved = corpus.folder.join("approved.tsv");
+    let rejected = corpus.folder.join("rejected.tsv");
+    let vet = || {
+        corpus.run(&[
+            "vet",
+            "--samples",
+            text(&samples),
+            "--approved",
+            text(&approved),
+            "--rejected",
+            text(&rejected),
+        ])
+    };
+    let ran = vet();
+    assert_eq!(ran.outcome, Outcome::Success, "{}", ran.err);
+    assert!(
+        ran.out
+            .starts_with("corpus vet: 4 documents, 1 approved, 3 rejected\n"),
+        "{}",
+        ran.out
+    );
+    assert_eq!(
+        fs::read_to_string(&approved).unwrap(),
+        format!("sha256\ttier\n{clean}\tT1\n")
+    );
+    let mut lines = [
+        format!(
+            "{linked}\ta relationship to a target outside the package (TargetMode=\"External\")"
+        ),
+        format!(
+            "{sample}\tfound where its source's test suite keeps exploit, crash or fuzzer samples"
+        ),
+        format!("{crash}\tfound at a path that contains \"crash\" or \"fuzz\""),
+    ];
+    lines.sort();
+    assert_eq!(
+        fs::read_to_string(&rejected).unwrap(),
+        format!("sha256\treason\n{}\n", lines.join("\n"))
+    );
+    // The same corpus gives the same bytes.
+    let (first_approved, first_report) =
+        (fs::read(&approved).unwrap(), fs::read(&rejected).unwrap());
+    assert_eq!(vet().outcome, Outcome::Success);
+    assert_eq!(fs::read(&approved).unwrap(), first_approved);
+    assert_eq!(fs::read(&rejected).unwrap(), first_report);
+    // A document that is missing from the store or does not match its SHA-256: neither list is written.
+    let object = corpus.object(clean);
+    fs::remove_file(&object).unwrap();
+    let missing = vet();
+    assert_eq!(missing.outcome, Outcome::Failed);
+    assert!(
+        missing
+            .err
+            .contains(&format!("{}: not in the store", clean.short())),
+        "{}",
+        missing.err
+    );
+    assert!(
+        missing.out.contains("no list was written"),
+        "{}",
+        missing.out
+    );
+    fs::write(&object, b"other bytes").unwrap();
+    let damaged = vet();
+    assert_eq!(damaged.outcome, Outcome::Failed);
+    assert!(
+        damaged.err.contains(&format!(
+            "{}: the stored object does not match its SHA-256",
+            clean.short()
+        )),
+        "{}",
+        damaged.err
+    );
+    assert_eq!(fs::read(&approved).unwrap(), first_approved);
+    assert_eq!(fs::read(&rejected).unwrap(), first_report);
+}
+
+#[test]
+fn vet_refuses_a_list_of_samples_it_cannot_trust() {
+    let corpus = Corpus::new("vet-samples");
+    corpus.add_source();
+    let root = text(&corpus.source).to_owned();
+    corpus.write("one.docx", &text_document("One"));
+    corpus.run(&["add", "--source", "example", "--root", &root, "one.docx"]);
+    let samples = corpus.folder.join("samples.tsv");
+    let approved = corpus.folder.join("approved.tsv");
+    let rejected = corpus.folder.join("rejected.tsv");
+    for (list, message) in [
+        (
+            "source\tpattern\twhy\nother\t*\twhy\n",
+            "names the source `other`, which the manifest does not have",
+        ),
+        ("sha256\tpattern\n", "the list of samples is not valid"),
+        (
+            "source\tpattern\twhy\nexample\t\twhy\n",
+            "the list of samples is not valid",
+        ),
+    ] {
+        fs::write(&samples, list).unwrap();
+        let ran = corpus.run(&[
+            "vet",
+            "--samples",
+            text(&samples),
+            "--approved",
+            text(&approved),
+            "--rejected",
+            text(&rejected),
+        ]);
+        assert_eq!(ran.outcome, Outcome::Error, "{list:?}");
+        assert!(ran.err.contains(message), "{list:?}: {}", ran.err);
+        assert!(!approved.exists() && !rejected.exists());
+    }
+    fs::write(&samples, "source\tpattern\twhy\n").unwrap();
+    let without = corpus.run(&[
+        "vet",
+        "--samples",
+        text(&samples),
+        "--approved",
+        text(&approved),
+    ]);
+    assert_eq!(without.outcome, Outcome::Error);
+    assert!(
+        without.err.contains("--rejected is required"),
+        "{}",
+        without.err
+    );
+}

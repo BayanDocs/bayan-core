@@ -1,0 +1,327 @@
+//! The safety check's rules for the XML of a part: the elements and attributes that embed, link, load or run something, and the fields ([`super::fields`]).
+//!
+//! Every XML part of the package is read with bayan-xml and every element is looked at, in every branch of Markup Compatibility and inside elements of namespaces the check does not know: unlike the tagger, which takes the branch that Word would take and skips unknown extensions, the check cannot know which branch Word takes or which content Word processes (`mc:ProcessContent`), so it refuses whatever any of them holds. Elements are recognized by their namespace, in its Transitional or Strict spelling ([`crate::scan::vocabulary`]), and their local name, which XML compares exactly.
+//!
+//! The elements the check refuses, wherever they are:
+//!
+//! - embedded and linked objects: `w:object` (Transitional), `w:objectEmbed` and `w:objectLink` (Strict), and VML's `o:OLEObject`;
+//! - ActiveX controls: `w:control`;
+//! - `w:altChunk`, content that Word converts from another format;
+//! - `w:subDoc`, a subdocument of a master document, and `w:frameset`, the frames of a frame set, which load other files;
+//! - `w:mailMerge`, mail-merge settings, whose data source and query Word opens and runs;
+//! - macro bindings of legacy form fields: `w:entryMacro` and `w:exitMacro`;
+//! - embedded fonts in the font table (`w:embedRegular`, `w:embedBold`, `w:embedItalic`, `w:embedBoldItalic`), and the setting `w:embedTrueTypeFonts` switched on, which would make Word embed the fonts it used, Microsoft's included, in the re-saved copy;
+//! - `sl:schemaLibrary`, which names schema and manifest files that Word may load;
+//! - VML signature lines (`o:signatureline`), which name a signature provider;
+//! - online videos (`wp15:webVideoPr`), which embed a web page;
+//! - Word 2013's data binding (`w15:dataBinding`), with which Word fills a rich text content control, when it opens the document, from an escaped, flattened WordprocessingML document stored in a custom XML part ([MS-DOCX] §2.5.1.6), where the check cannot see it (the older `w:dataBinding` only ever fills in plain text, [MS-OI29500] §2.1.193 a);
+//!
+//! and the attributes that link to an address outside the document without a relationship: `href` and `src` on VML elements and `o:href` and `o:althref`, and a non-empty `action` on DrawingML's hyperlinks (`a:hlinkClick`, `a:hlinkHover`, `a:hlinkMouseOver`).
+//!
+//! For the fields ([`super::fields`]), every element is a barrier except those through which a field may run because Word reads their content in place, in the same story: the part roots, the body, paragraphs, runs, tracked changes, hyperlinks, smart tags, custom XML markup and bidirectional embeddings ([`THROUGH`]). Elements inside instruction text are refused, and so is every element but those of [`IN_TYPE`] where a field's type is still being read.
+//!
+//! [MS-DOCX]: https://learn.microsoft.com/en-us/openspecs/office_standards/ms-docx/
+//! [MS-OI29500]: https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/
+
+use std::collections::BTreeSet;
+
+use super::Rejection;
+use super::fields::{Fields, Instruction, Visibility};
+use crate::scan::events::{Handler, Name, Start, Text, Value};
+use crate::scan::vocabulary::{Ns, namespace};
+
+/// The namespace of Word 2012's drawing extensions (`wp15`), which the tagger's vocabulary does not list.
+const WP15: &str = "http://schemas.microsoft.com/office/word/2012/wordprocessingDrawing";
+
+/// The VML namespaces whose elements can carry `href` or `src`: VML itself, its Office, Word, Excel and PowerPoint extensions.
+const VML_NAMESPACES: [&str; 5] = [
+    "urn:schemas-microsoft-com:vml",
+    "urn:schemas-microsoft-com:office:office",
+    "urn:schemas-microsoft-com:office:word",
+    "urn:schemas-microsoft-com:office:excel",
+    "urn:schemas-microsoft-com:office:powerpoint",
+];
+
+/// The WordprocessingML elements, besides those that make up fields and tracked changes, through which a field may run, sorted: Word reads their content in place, in the same story. Every other element is a barrier ([`Fields::open_barrier`]).
+pub const THROUGH: [&str; 17] = [
+    "bdo",
+    "body",
+    "comments",
+    "customXml",
+    "dir",
+    "docPart",
+    "docParts",
+    "document",
+    "endnotes",
+    "footnotes",
+    "ftr",
+    "glossaryDocument",
+    "hdr",
+    "hyperlink",
+    "p",
+    "r",
+    "smartTag",
+];
+
+/// The WordprocessingML elements allowed in a field's code before its type has ended, and in the whole code of a `HYPERLINK` field, sorted: runs, their properties, instruction text, field characters, tracked changes, and markers that hold no characters. The content of run properties and field characters is not looked at.
+pub const IN_TYPE: [&str; 21] = [
+    "bookmarkEnd",
+    "bookmarkStart",
+    "commentRangeEnd",
+    "commentRangeStart",
+    "del",
+    "delInstrText",
+    "fldChar",
+    "ins",
+    "instrText",
+    "lastRenderedPageBreak",
+    "moveFrom",
+    "moveFromRangeEnd",
+    "moveFromRangeStart",
+    "moveTo",
+    "moveToRangeEnd",
+    "moveToRangeStart",
+    "permEnd",
+    "permStart",
+    "proofErr",
+    "r",
+    "rPr",
+];
+
+/// What an open element means for the rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Frame {
+    /// An element through which fields run ([`THROUGH`]).
+    Plain,
+    /// An element that holds no characters (`w:rPr`, `w:fldChar`): its content is not checked against [`IN_TYPE`].
+    Quiet,
+    /// A tracked insertion or a move's destination (`w:ins`, `w:moveTo`).
+    Inserted,
+    /// A tracked deletion or a move's source (`w:del`, `w:moveFrom`).
+    Deleted,
+    /// Any other element: a barrier for fields.
+    Barrier,
+    /// A simple field (`w:fldSimple`), whose result is a barrier of its own.
+    Simple,
+    /// Field instruction text (`w:instrText`, `w:delInstrText`), and the views that see it.
+    Instruction(Visibility),
+}
+
+/// The safety check's handler for one XML part: give it to [`crate::scan::events::read`], then call [`Markup::finish`].
+pub struct Markup<'r> {
+    reasons: &'r mut BTreeSet<Rejection>,
+    fields: Fields,
+    frames: Vec<Frame>,
+    /// Open tracked insertions and moves' destinations.
+    inserted: usize,
+    /// Open tracked deletions and moves' sources.
+    deleted: usize,
+    /// Open elements that hold no characters ([`Frame::Quiet`]).
+    quiet: usize,
+}
+
+impl<'r> Markup<'r> {
+    /// A handler that adds the reasons it finds to `reasons`.
+    pub fn new(reasons: &'r mut BTreeSet<Rejection>) -> Self {
+        Self {
+            reasons,
+            fields: Fields::default(),
+            frames: Vec::new(),
+            inserted: 0,
+            deleted: 0,
+            quiet: 0,
+        }
+    }
+
+    /// The part has ended (or could not be read further): classifies the fields that are still open.
+    pub fn finish(mut self) {
+        self.fields.finish(self.reasons);
+    }
+
+    /// The views that see an element here.
+    fn visibility(&self) -> Visibility {
+        Visibility {
+            current: self.deleted == 0,
+            original: self.inserted == 0,
+        }
+    }
+
+    fn refuse(&mut self, reason: Rejection) {
+        self.reasons.insert(reason);
+    }
+
+    /// The elements the check refuses wherever they are.
+    fn element(&mut self, start: &Start<'_, '_>, uri: &str, ns: Option<Ns>, local: &str) {
+        let reason = match (ns, local) {
+            (Some(Ns::W), "object" | "objectEmbed" | "objectLink") | (Some(Ns::O), "OLEObject") => {
+                Some(Rejection::EmbeddedObject)
+            }
+            (Some(Ns::W), "control") => Some(Rejection::ActiveX),
+            (Some(Ns::W), "altChunk") => Some(Rejection::AltChunk),
+            (Some(Ns::W), "subDoc" | "frameset") => Some(Rejection::SubdocumentOrFrame),
+            (Some(Ns::W), "mailMerge") => Some(Rejection::MailMerge),
+            (Some(Ns::W), "entryMacro" | "exitMacro") => Some(Rejection::Macros),
+            (Some(Ns::W), "embedRegular" | "embedBold" | "embedItalic" | "embedBoldItalic") => {
+                Some(Rejection::EmbeddedFonts)
+            }
+            (Some(Ns::W), "embedTrueTypeFonts") if is_on(w_value(start)) => {
+                Some(Rejection::EmbeddedFonts)
+            }
+            (Some(Ns::SchemaLibrary), "schemaLibrary") => Some(Rejection::SchemaLibrary),
+            (Some(Ns::O), "signatureline") => Some(Rejection::DigitalSignature),
+            (Some(Ns::A), "hlinkClick" | "hlinkHover" | "hlinkMouseOver")
+                if start
+                    .attribute("", "action")
+                    .is_some_and(|action| !action.decoded().trim().is_empty()) =>
+            {
+                Some(Rejection::OutsideLink)
+            }
+            (Some(Ns::W15), "dataBinding") => Some(Rejection::DataBinding),
+            _ if uri == WP15 && local == "webVideoPr" => Some(Rejection::OnlineVideo),
+            _ => None,
+        };
+        if let Some(reason) = reason {
+            self.refuse(reason);
+        }
+        if VML_NAMESPACES.contains(&uri) {
+            let links = start.attributes().any(|(name, value)| {
+                let linking = match name.namespace {
+                    "" => matches!(name.local, "href" | "src"),
+                    "urn:schemas-microsoft-com:office:office" => {
+                        matches!(name.local, "href" | "althref")
+                    }
+                    _ => false,
+                };
+                linking && !value.decoded().trim().is_empty()
+            });
+            if links {
+                self.refuse(Rejection::OutsideLink);
+            }
+        }
+    }
+
+    /// Where a field's type is still being read, anything but the elements of [`IN_TYPE`] is refused; inside instruction text, any element.
+    fn field_code(&mut self, ns: Option<Ns>, local: &str) {
+        if let Some(Frame::Instruction(_)) = self.frames.last() {
+            self.refuse(Rejection::UnreadableField);
+        }
+        let allowed = ns == Some(Ns::W) && IN_TYPE.binary_search(&local).is_ok();
+        if self.quiet == 0 && !allowed && self.fields.in_type(self.visibility()) {
+            self.refuse(Rejection::UnreadableField);
+        }
+    }
+
+    /// A WordprocessingML element: how it changes the way fields are followed.
+    fn field_element(&mut self, start: &Start<'_, '_>, local: &str) -> Frame {
+        match local {
+            "ins" | "moveTo" => {
+                self.inserted += 1;
+                Frame::Inserted
+            }
+            "del" | "moveFrom" => {
+                self.deleted += 1;
+                Frame::Deleted
+            }
+            "fldChar" => {
+                let visibility = self.visibility();
+                match field_attribute(start, "fldCharType") {
+                    Ok(Some(kind)) => match kind.decoded().trim() {
+                        "begin" => self.fields.begin(visibility, self.reasons),
+                        "separate" => self.fields.separate(visibility, self.reasons),
+                        "end" => self.fields.end(visibility, self.reasons),
+                        _ => self.refuse(Rejection::UnreadableField),
+                    },
+                    Ok(None) | Err(()) => self.refuse(Rejection::UnreadableField),
+                }
+                Frame::Quiet
+            }
+            "fldSimple" => {
+                let visibility = self.visibility();
+                let instruction = match field_attribute(start, "instr") {
+                    Ok(Some(instruction)) => Instruction::of(&instruction.decoded()),
+                    Ok(None) | Err(()) => {
+                        self.refuse(Rejection::UnreadableField);
+                        Instruction::default()
+                    }
+                };
+                self.fields
+                    .begin_simple(visibility, &instruction, self.reasons);
+                Frame::Simple
+            }
+            "instrText" | "delInstrText" => Frame::Instruction(self.visibility()),
+            "rPr" => Frame::Quiet,
+            _ if THROUGH.binary_search(&local).is_ok() => Frame::Plain,
+            _ => {
+                self.fields.open_barrier();
+                Frame::Barrier
+            }
+        }
+    }
+}
+
+/// The value of a WordprocessingML attribute that decides how fields are read, written with the `w` prefix (in either spelling of the namespace) or, as some programs write it, without one; an error if both are given, because it is not clear which one Word takes.
+fn field_attribute<'s>(start: &Start<'_, 's>, local: &str) -> Result<Option<Value<'s>>, ()> {
+    let qualified = start.attributes().find(|(name, _)| {
+        name.local == local && namespace(name.namespace).is_some_and(|(ns, _)| ns == Ns::W)
+    });
+    let unqualified = start.attribute("", local);
+    match (qualified, unqualified) {
+        (Some(_), Some(_)) => Err(()),
+        (Some((_, value)), None) => Ok(Some(value)),
+        (None, unqualified) => Ok(unqualified),
+    }
+}
+
+/// The `w:val` of an on/off setting.
+fn w_value<'s>(start: &Start<'_, 's>) -> Option<Value<'s>> {
+    start
+        .attributes()
+        .find(|(name, _)| {
+            name.local == "val" && namespace(name.namespace).is_some_and(|(ns, _)| ns == Ns::W)
+        })
+        .map(|(_, value)| value)
+}
+
+/// Whether an on/off value is on; an absent value means on (ECMA-376 Part 1 §17.17.4).
+fn is_on(value: Option<Value<'_>>) -> bool {
+    value.is_none_or(|value| !matches!(value.decoded().trim(), "0" | "false" | "off"))
+}
+
+impl Handler for Markup<'_> {
+    fn start(&mut self, start: &Start<'_, '_>) {
+        let name = start.name();
+        let ns = namespace(name.namespace).map(|(ns, _)| ns);
+        self.field_code(ns, name.local);
+        self.element(start, name.namespace, ns, name.local);
+        let frame = if ns == Some(Ns::W) {
+            self.field_element(start, name.local)
+        } else {
+            // Branches of Markup Compatibility, and every element that Word may ignore or that holds a story of its own (a DrawingML or VML text box).
+            self.fields.open_barrier();
+            Frame::Barrier
+        };
+        if frame == Frame::Quiet {
+            self.quiet += 1;
+        }
+        self.frames.push(frame);
+    }
+
+    fn end(&mut self, _name: Name<'_>) {
+        match self.frames.pop() {
+            Some(Frame::Inserted) => self.inserted = self.inserted.saturating_sub(1),
+            Some(Frame::Deleted) => self.deleted = self.deleted.saturating_sub(1),
+            Some(Frame::Quiet) => self.quiet = self.quiet.saturating_sub(1),
+            Some(Frame::Barrier) => self.fields.close_barrier(self.reasons),
+            Some(Frame::Simple) => self.fields.end_simple(self.reasons),
+            Some(Frame::Plain | Frame::Instruction(_)) | None => {}
+        }
+    }
+
+    fn text(&mut self, text: Text<'_>) {
+        if let Some(Frame::Instruction(visibility)) = self.frames.last() {
+            let visibility = *visibility;
+            self.fields
+                .instruction_text(visibility, &text.decoded(), self.reasons);
+        }
+    }
+}

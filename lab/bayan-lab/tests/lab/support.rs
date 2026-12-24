@@ -73,6 +73,12 @@ pub struct ZipEntry {
     pub extra: Vec<u8>,
     /// Whether the archive holds a local header and data for the entry; without them, only the central directory lists it, at `offset`.
     pub has_local_header: bool,
+    /// The extra field of the local header.
+    pub local_extra: Vec<u8>,
+    /// The entry's comment in the central directory.
+    pub comment: Vec<u8>,
+    /// A data descriptor written after the data, as given (set flag bit 3 too).
+    pub descriptor: Option<Vec<u8>>,
 }
 
 impl ZipEntry {
@@ -95,6 +101,9 @@ impl ZipEntry {
             offset: None,
             extra: Vec::new(),
             has_local_header: true,
+            local_extra: Vec::new(),
+            comment: Vec::new(),
+            descriptor: None,
         }
     }
 
@@ -131,6 +140,14 @@ pub struct ZipLayout {
     pub zip64: bool,
     /// Bytes between the central directory and the end records.
     pub gap: Vec<u8>,
+    /// Bytes before the first local header, as another format's header in front of a package.
+    pub prefix: Vec<u8>,
+    /// Bytes between the first entry and the second.
+    pub between: Vec<u8>,
+    /// The data of a central directory signature (APPNOTE 4.3.13), written after the central directory's headers as part of the directory.
+    pub signature: Option<Vec<u8>>,
+    /// The extensible data of the ZIP64 end record.
+    pub zip64_data: Vec<u8>,
 }
 
 fn put16(out: &mut Vec<u8>, value: u16) {
@@ -156,13 +173,19 @@ pub fn zip(entries: &[ZipEntry]) -> Vec<u8> {
 
 /// A ZIP archive of `entries`, with the end records as `layout` says.
 pub fn zip_with(entries: &[ZipEntry], layout: &ZipLayout) -> Vec<u8> {
-    let mut out = Vec::new();
+    let mut out = layout.prefix.clone();
     let mut offsets = Vec::new();
-    for entry in entries {
+    for (index, entry) in entries.iter().enumerate() {
         offsets.push(u32::try_from(out.len()).unwrap());
         if entry.has_local_header {
             out.extend_from_slice(&local_header(entry));
             out.extend_from_slice(&entry.data);
+            if let Some(descriptor) = &entry.descriptor {
+                out.extend_from_slice(descriptor);
+            }
+        }
+        if index == 0 {
+            out.extend_from_slice(&layout.between);
         }
     }
     let directory_offset = out.len();
@@ -179,13 +202,19 @@ pub fn zip_with(entries: &[ZipEntry], layout: &ZipLayout) -> Vec<u8> {
         put32(&mut out, entry.uncompressed_size);
         put16(&mut out, len16(&entry.name));
         put16(&mut out, len16(&entry.extra));
-        put16(&mut out, 0); // comment
+        put16(&mut out, len16(&entry.comment));
         put16(&mut out, entry.disk);
         put16(&mut out, 0); // internal attributes
         put32(&mut out, entry.external_attributes);
         put32(&mut out, entry.offset.unwrap_or(*offset));
         out.extend_from_slice(&entry.name);
         out.extend_from_slice(&entry.extra);
+        out.extend_from_slice(&entry.comment);
+    }
+    if let Some(signature) = &layout.signature {
+        put32(&mut out, 0x0505_4b50);
+        put16(&mut out, len16(signature));
+        out.extend_from_slice(signature);
     }
     let directory_size = out.len() - directory_offset;
     out.extend_from_slice(&layout.gap);
@@ -193,7 +222,10 @@ pub fn zip_with(entries: &[ZipEntry], layout: &ZipLayout) -> Vec<u8> {
     if layout.zip64 {
         let record = out.len();
         put32(&mut out, 0x0606_4b50);
-        put64(&mut out, 44);
+        put64(
+            &mut out,
+            44 + u64::try_from(layout.zip64_data.len()).unwrap(),
+        );
         put16(&mut out, 45);
         put16(&mut out, 45);
         put32(&mut out, 0);
@@ -202,6 +234,7 @@ pub fn zip_with(entries: &[ZipEntry], layout: &ZipLayout) -> Vec<u8> {
         put64(&mut out, u64::from(layout.entries.unwrap_or(count)));
         put64(&mut out, u64::try_from(directory_size).unwrap());
         put64(&mut out, u64::try_from(directory_offset).unwrap());
+        out.extend_from_slice(&layout.zip64_data);
         put32(&mut out, 0x0706_4b50);
         put32(&mut out, 0);
         put64(&mut out, u64::try_from(record).unwrap());
@@ -251,8 +284,9 @@ pub fn local_header(entry: &ZipEntry) -> Vec<u8> {
     put32(&mut out, entry.compressed_size);
     put32(&mut out, entry.uncompressed_size);
     put16(&mut out, len16(local_name));
-    put16(&mut out, 0);
+    put16(&mut out, len16(&entry.local_extra));
     out.extend_from_slice(local_name);
+    out.extend_from_slice(&entry.local_extra);
     out
 }
 
@@ -321,6 +355,30 @@ impl Docx {
         ));
         let target = relative_target(source, name);
         self.relationship(source, rel_type, &target, false)
+    }
+
+    /// Adds a part with the content type `content_type`, related to the part `source` (`""` for the package) by a relationship of type `rel_type`.
+    #[must_use]
+    pub fn typed_part(
+        mut self,
+        source: &str,
+        name: &str,
+        rel_type: &str,
+        content_type: &str,
+        content: &[u8],
+    ) -> Self {
+        self.parts
+            .push((name.to_owned(), content_type.to_owned(), content.to_vec()));
+        let target = relative_target(source, name);
+        self.relationship(source, rel_type, &target, false)
+    }
+
+    /// Adds a part with the content type `content_type` that no relationship leads to.
+    #[must_use]
+    pub fn loose_part(mut self, name: &str, content_type: &str, content: &[u8]) -> Self {
+        self.parts
+            .push((name.to_owned(), content_type.to_owned(), content.to_vec()));
+        self
     }
 
     /// Adds a relationship of the part `source` (`""` for the package).
