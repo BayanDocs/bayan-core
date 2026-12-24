@@ -1,6 +1,8 @@
 //! Values that another replica stored and this adapter refuses to store: a floating-point number, a container reference or a value nested too deeply. Another implementation, or a modified client, can store them through Loro directly; the view reads them as missing, and operations that copy stored values must skip them instead of failing halfway (review of CORE-004, second round, item A1).
+//!
+//! The last test sends history that no document's state can take, forged the same way, which a document that shows an older version stores unchecked (`Document::checkout_latest` must refuse it without panicking).
 
-use bayan_crdt::{ATOM_KEY, ImportLimits, Value};
+use bayan_crdt::{ATOM_KEY, CrdtError, ImportLimits, Value};
 use bayan_model::{
     AtomKind, Document, EditError, EntityId, Item, MaterializationCheck, encode_binding, marks,
 };
@@ -365,4 +367,37 @@ fn materialization_reuses_a_mergeable_map_under_the_derived_identifier() {
         assert!(a.undo().unwrap());
         assert_eq!(valid_view(&a), before);
     }
+}
+
+/// A change that decodes but that no document's state can take, an insertion at position 5 of an empty list, as the binary update that a forging replica sends. The replica writes it as JSON through Loro's own API, as in Loro 1.19.1's `tests/fallible_checkout.rs`; its document is detached, so Loro stores the change without applying it.
+fn update_the_state_refuses() -> Vec<u8> {
+    const INSERT_PAST_THE_END: &str = r#"{"schema_version":1,"start_version":{},"peers":["3"],"changes":[{
+        "id":"0@0","timestamp":0,"deps":[],"lamport":0,"msg":null,"ops":[{
+        "container":"cid:root-l:List","counter":0,
+        "content":{"type":"insert","pos":5,"value":[0]}}]}]}"#;
+    let forger = LoroDoc::new();
+    forger.detach();
+    forger
+        .import_json_updates(INSERT_PAST_THE_END)
+        .expect("a detached document stores the change unchecked");
+    forger
+        .export(ExportMode::all_updates())
+        .expect("exporting the forged change")
+}
+
+#[test]
+fn returning_to_the_latest_version_refuses_history_the_state_cannot_take() {
+    let mut a = document(1);
+    a.insert_text(MAIN, 0, "first").unwrap();
+    let first = a.version();
+    a.insert_text(MAIN, 5, " second").unwrap();
+    a.checkout(&first).unwrap();
+    a.import(&update_the_state_refuses(), &ImportLimits::UPDATE)
+        .expect("a document that shows an older version stores the change unchecked");
+    assert!(matches!(
+        a.checkout_latest(),
+        Err(EditError::Crdt(CrdtError::Library(_)))
+    ));
+    // The document still shows the older version.
+    assert_eq!(text(&a), "first\n");
 }

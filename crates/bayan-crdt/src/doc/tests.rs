@@ -245,7 +245,7 @@ fn a_poisoned_document_and_its_handles_refuse_everything_without_calling_the_lib
     assert_eq!(doc.version_vector(), VersionVector::new());
     assert_eq!(doc.stats(), DocStats { ops: 0, changes: 0 });
     assert_eq!(doc.checkout(&earlier), Err(CrdtError::Poisoned));
-    doc.checkout_latest();
+    assert_eq!(doc.checkout_latest(), Ok(()));
     assert!(!doc.is_detached());
     assert_eq!(doc.registry("paragraphs").err(), Some(CrdtError::Poisoned));
     assert_eq!(doc.root_map("body").err(), Some(CrdtError::Poisoned));
@@ -329,7 +329,7 @@ fn a_poisoned_document_and_its_handles_refuse_everything_without_calling_the_lib
     doc.loro.commit();
     doc.loro.checkout(&earlier.0).unwrap();
     assert!(!doc.is_detached());
-    doc.checkout_latest();
+    assert_eq!(doc.checkout_latest(), Ok(()));
     assert!(doc.loro.is_detached());
 
     // Dropping the undo manager from before leaks the library's manager instead of freeing it (see `UndoManager`'s `Drop`): its callback still holds the token.

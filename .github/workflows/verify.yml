@@ -24,9 +24,9 @@ env:
   # Incremental compilation helps only when one machine rebuilds again and again; in CI it just makes the cache bigger.
   CARGO_INCREMENTAL: 0
   # Must equal CARGO_DENY_VERSION in xtask/src/verify.rs (a test checks this). Change it, and the checksums below, only in the monthly dependency session.
-  CARGO_DENY_VERSION: 0.21.0
+  CARGO_DENY_VERSION: 0.22.3
   # Node.js runs the tests in WebAssembly (CORE-002). Must equal NODE_VERSION in xtask/src/verify.rs, scripts/dev-setup.sh and .github/workflows/artifacts.yml (a test checks this). Change it, and the checksums below, only in the monthly dependency session.
-  NODE_VERSION: 24.22.3
+  NODE_VERSION: 24.24.0
 
 jobs:
   verify:
@@ -60,11 +60,11 @@ jobs:
 
       - name: Install cargo-deny (pinned version, SHA-256 checked)
         run: |
-          # Release archives of cargo-deny 0.21.0 (published 2026-11-16); the checksums match the .sha256 files published with the release.
+          # Release archives of cargo-deny 0.22.3 (published 2026-12-03); the checksums match the .sha256 files published with the release (Windows's file writes its hash in upper case).
           case "$RUNNER_OS-$RUNNER_ARCH" in
-            Linux-X64) target=x86_64-unknown-linux-musl sha256=a2170b854ff697e79e39c4c538981c9c1bdd803addbae6719a4cb66b4585a903 exe= ;;
-            Windows-X64) target=x86_64-pc-windows-msvc sha256=8c445ef95217269d3cee234b18e2f543f8f1653f4a9801d9439df24bfcef4824 exe=.exe ;;
-            macOS-ARM64) target=aarch64-apple-darwin sha256=c99a789160775ada8cb54aed72cfdae5a9b72e27434f8868d17c9634c3f52425 exe= ;;
+            Linux-X64) target=x86_64-unknown-linux-musl sha256=f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c exe= ;;
+            Windows-X64) target=x86_64-pc-windows-msvc sha256=244ce1116e926a0c16dec32fffcaac92f6580c14768c8609c3be6861291d724c exe=.exe ;;
+            macOS-ARM64) target=aarch64-apple-darwin sha256=be9bf38764d7b87998a27cd1897e507161bd6ac18fca12609cb292b6853ba4c9 exe= ;;
             *) echo "::error::No pinned cargo-deny build for $RUNNER_OS-$RUNNER_ARCH"; exit 1 ;;
           esac
           name="cargo-deny-$CARGO_DENY_VERSION-$target"
@@ -84,11 +84,11 @@ jobs:
 
       - name: Install Node.js for the WebAssembly tests (pinned version, SHA-256 checked)
         run: |
-          # Node.js 24.22.3 (Active LTS security release of 2026-11-10). Only the node program itself is needed: on Windows it is published on its own, elsewhere it is unpacked from the release archive. The checksums are those of nodejs.org's SHASUMS256.txt for this release, whose signature by the Node.js release key 5BE8 A3F6 C8A5 C01D 106C 0AD8 20B1 A390 B168 D356 was checked.
+          # Node.js 24.24.0 (Active LTS security release of 2026-12-07). Only the node program itself is needed: on Windows it is published on its own, elsewhere it is unpacked from the release archive. The checksums are those of nodejs.org's SHASUMS256.txt for this release, whose signature by the Node.js release key 5BE8 A3F6 C8A5 C01D 106C 0AD8 20B1 A390 B168 D356 was checked.
           case "$RUNNER_OS-$RUNNER_ARCH" in
-            Linux-X64) file="node-v$NODE_VERSION-linux-x64.tar.xz" sha256=4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb ;;
-            Windows-X64) file="win-x64/node.exe" sha256=86fc4785327db5f5c7558dc6156c543b433c313e813a222e088086222ab4afa6 ;;
-            macOS-ARM64) file="node-v$NODE_VERSION-darwin-arm64.tar.xz" sha256=1d64136c8a43d648d1b3bad10797a4c995b1ca032d2bde8799de43b37f058fe5 ;;
+            Linux-X64) file="node-v$NODE_VERSION-linux-x64.tar.xz" sha256=e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17 ;;
+            Windows-X64) file="win-x64/node.exe" sha256=48d1892809ac34d21aed7b21b3fbf6d6a4273b34a6637215e02f2d8fcefcb38e ;;
+            macOS-ARM64) file="node-v$NODE_VERSION-darwin-arm64.tar.xz" sha256=b44dda7ea8b483f634fc68905757ce3f75f20a52467d748a12dfc364eb605960 ;;
             *) echo "::error::No pinned Node.js build for $RUNNER_OS-$RUNNER_ARCH"; exit 1 ;;
           esac
           cd "$RUNNER_TEMP" || exit 1

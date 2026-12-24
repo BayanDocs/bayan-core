@@ -978,9 +978,14 @@ impl Document {
     }
 
     /// Returns to the latest version.
-    pub fn checkout_latest(&mut self) {
-        self.crdt.checkout_latest();
+    ///
+    /// # Errors
+    ///
+    /// The errors of the CRDT: it refuses when an update imported while the document showed an older version holds history that the document's state cannot take, as a forged update can, and the document then still shows the older version.
+    pub fn checkout_latest(&mut self) -> Result<(), EditError> {
+        let result = self.crdt.checkout_latest();
         self.clean.clear();
+        Ok(result?)
     }
 
     // ----- Undo -----

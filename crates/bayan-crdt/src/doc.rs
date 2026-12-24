@@ -322,11 +322,17 @@ impl Doc {
     }
 
     /// Returns to the latest version after [`Doc::checkout`]. Does nothing once the document is poisoned.
-    pub fn checkout_latest(&self) {
+    ///
+    /// # Errors
+    ///
+    /// [`CrdtError::Library`] if the library cannot show the latest version. An update imported while the document showed an older version is not checked against the document's state, so it can hold history that the state refuses, such as an insertion past the end of a list that a forged update makes; the document then still shows the older version and stays usable.
+    pub fn checkout_latest(&self) -> Result<(), CrdtError> {
         if self.is_poisoned() {
-            return;
+            return Ok(());
         }
-        self.loro.checkout_to_latest();
+        self.loro
+            .try_checkout_to_latest()
+            .map_err(CrdtError::library)
     }
 
     /// Whether the document shows an older version (see [`Doc::checkout`]); false once the document is poisoned.
