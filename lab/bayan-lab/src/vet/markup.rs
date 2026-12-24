@@ -21,7 +21,7 @@
 //!
 //! A content control has one block of properties: a second one, also in a branch or behind another element outside WordprocessingML, and a block whose nearest WordprocessingML ancestor is not a content control, are refused, so that a binding in one block cannot stand apart from the kind of control in another.
 //!
-//! For the fields ([`super::fields`]), every element is a barrier except those through which a field may run because Word reads their content in place, in the same story: the part roots, the body, paragraphs, runs, tracked changes, hyperlinks, smart tags, custom XML markup and bidirectional embeddings ([`THROUGH`]). Instruction text and field characters count only where Word reads them, as a run's content, `w:instrText` outside deletions and `w:delInstrText` inside one, and a run only where runs stand, as a paragraph's content ([`PARAGRAPH_CONTENT`]) and not in run properties, field characters, instruction text or another run unless a barrier such as a text box stands between; anywhere else they are refused. Elements inside instruction text are refused, and so is every element but those of [`IN_TYPE`] where a field's type is still being read.
+//! For the fields ([`super::fields`]), every element is a barrier except those through which a field may run because Word reads their content in place, in the same story: the part roots, the body, paragraphs, runs, tracked changes, hyperlinks, smart tags, custom XML markup and bidirectional embeddings ([`THROUGH`]). Instruction text and field characters count only where Word reads them, as a run's content, `w:instrText` outside deletions and `w:delInstrText` inside one, and a run only where runs stand, as a paragraph's content ([`PARAGRAPH_CONTENT`], content controls through their content and alternate content through its branches) and not in run properties, field characters, instruction text or another run unless a barrier such as a text box stands between; anywhere else they are refused. Elements inside instruction text are refused, and so is every element but those of [`IN_TYPE`] where a field's type is still being read.
 //!
 //! [MS-DOCX]: https://learn.microsoft.com/en-us/openspecs/office_standards/ms-docx/
 //! [MS-OI29500]: https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/
@@ -177,8 +177,8 @@ pub const BOUND: [&str; 18] = [
     "text",
 ];
 
-/// The WordprocessingML elements, besides content controls (`w:sdt`), that hold a paragraph's content, sorted: a run counts as a paragraph's content when only these, content controls and branches of Markup Compatibility stand between it and its paragraph (ECMA-376 Part 1 §17.3: runs are a paragraph's content): hyperlinks, smart tags, custom XML, content controls' content, simple fields, tracked insertions, deletions and moves, and bidirectional elements. Ruby stands inside a run, so a run in its text is no paragraph's content: field markup there is refused.
-pub const PARAGRAPH_CONTENT: [&str; 11] = [
+/// The WordprocessingML elements that hold a paragraph's content as themselves, sorted: hyperlinks, smart tags, custom XML, simple fields, tracked insertions, deletions and moves, and bidirectional elements. A run counts as a paragraph's content when only these, content controls through their content (a `w:sdtContent` directly in its `w:sdt`) and alternate content through its branches (an `mc:Choice` or `mc:Fallback` directly in its `mc:AlternateContent`) stand between it and its paragraph (ECMA-376 Part 1 §17.3: runs are a paragraph's content; §17.5.2: a content control's children are its properties, its end properties and its content). Ruby stands inside a run, so a run in its text is no paragraph's content: field markup there is refused.
+pub const PARAGRAPH_CONTENT: [&str; 10] = [
     "bdo",
     "customXml",
     "del",
@@ -188,7 +188,6 @@ pub const PARAGRAPH_CONTENT: [&str; 11] = [
     "ins",
     "moveFrom",
     "moveTo",
-    "sdtContent",
     "smartTag",
 ];
 
@@ -197,11 +196,15 @@ pub const PARAGRAPH_CONTENT: [&str; 11] = [
 enum Place {
     /// A paragraph (`w:p`).
     Paragraph,
-    /// A content control (`w:sdt`), which also holds a paragraph's content.
+    /// A content control (`w:sdt`), which holds a paragraph's content only in its content.
     Control,
+    /// A content control's content (`w:sdtContent`).
+    ControlContent,
     /// An element that holds a paragraph's content ([`PARAGRAPH_CONTENT`]).
     Content,
-    /// A branch of Markup Compatibility (`mc:AlternateContent`, `mc:Choice`, `mc:Fallback`), which Word replaces with the content of the branch it takes before it reads the markup.
+    /// Alternate content (`mc:AlternateContent`), which Word replaces with the content of the branch it takes before it reads the markup.
+    Alternatives,
+    /// A branch of alternate content (`mc:Choice`, `mc:Fallback`).
     Branch,
     /// Any other WordprocessingML element.
     Other,
@@ -214,9 +217,11 @@ fn place(ns: Option<Ns>, local: &str) -> Place {
     match (ns, local) {
         (Some(Ns::W), "p") => Place::Paragraph,
         (Some(Ns::W), "sdt") => Place::Control,
+        (Some(Ns::W), "sdtContent") => Place::ControlContent,
         (Some(Ns::W), local) if PARAGRAPH_CONTENT.binary_search(&local).is_ok() => Place::Content,
         (Some(Ns::W), _) => Place::Other,
-        (Some(Ns::Mc), "AlternateContent" | "Choice" | "Fallback") => Place::Branch,
+        (Some(Ns::Mc), "AlternateContent") => Place::Alternatives,
+        (Some(Ns::Mc), "Choice" | "Fallback") => Place::Branch,
         _ => Place::Foreign,
     }
 }
@@ -332,11 +337,10 @@ impl<'r> Markup<'r> {
 
     /// A block of properties (`w:sdtPr`) starts. It belongs to the content control that is its nearest WordprocessingML ancestor, whatever branches of Markup Compatibility and other elements outside WordprocessingML stand between: Word reads a branch's content in its place and removes or keeps the others, so the check counts at least the blocks that Word reads (it refuses `mc:ProcessContent`, the one way to make Word read an element's content in its place, on its own). A content control has one block of properties (ECMA-376 Part 1 §17.5.2), and the specification does not say how a consumer reads two, or one outside a content control, so both are refused: a binding in one block and the kind of control in another cannot escape [`Markup::judge`].
     fn properties_block(&mut self) {
-        let owner = self
-            .places
-            .iter()
-            .rev()
-            .find(|place| !matches!(place, Place::Branch | Place::Foreign));
+        let owner =
+            self.places.iter().rev().find(|place| {
+                !matches!(place, Place::Alternatives | Place::Branch | Place::Foreign)
+            });
         if owner == Some(&Place::Control)
             && let Some(blocks) = self.blocks.last_mut()
         {
@@ -477,15 +481,31 @@ impl<'r> Markup<'r> {
             .is_some_and(|frame| *frame != Frame::Barrier)
     }
 
-    /// Whether a run here is part of a paragraph's content: between it and the nearest paragraph stand only elements that hold a paragraph's content and branches of Markup Compatibility, and no tracked change that itself stands outside a paragraph's content encloses it, such as a deletion directly in the body around a paragraph or a table, which Word may not read as a deletion while the check would.
+    /// Whether a run or a tracked change here is part of a paragraph's content: it stands in a paragraph, in an element that holds a paragraph's content ([`PARAGRAPH_CONTENT`]), in a content control's content or in a branch of alternate content, and so does each of these up to the paragraph, a content control's content directly in its content control and a branch directly in its alternate content (ECMA-376 Part 1 §17.3 and §17.5.2: a content control's children are its properties, its end properties and its content); and no tracked change that itself stands outside a paragraph's content encloses it, such as a deletion directly in the body around a paragraph or a table, which Word may not read as a deletion while the check would.
     fn in_paragraph(&self) -> bool {
-        self.misplaced == 0
-            && self
-                .places
-                .iter()
-                .rev()
-                .find(|place| !matches!(place, Place::Control | Place::Content | Place::Branch))
-                == Some(&Place::Paragraph)
+        if self.misplaced != 0 {
+            return false;
+        }
+        // The element on the way up, starting with the run or the change itself, which must stand where a paragraph's content does.
+        let mut inner = Place::Content;
+        for place in self.places.iter().rev() {
+            let holds = match inner {
+                Place::ControlContent => *place == Place::Control,
+                Place::Branch => *place == Place::Alternatives,
+                _ => matches!(
+                    place,
+                    Place::Paragraph | Place::Content | Place::ControlContent | Place::Branch
+                ),
+            };
+            if !holds {
+                return false;
+            }
+            if *place == Place::Paragraph {
+                return true;
+            }
+            inner = *place;
+        }
+        false
     }
 
     /// A tracked change starts: one that is not part of a paragraph's content is misplaced ([`Markup::in_paragraph`]). The empty markers of changes in run, paragraph and table properties are misplaced too, which does not matter, because they hold no runs.

@@ -1333,6 +1333,53 @@ fn the_reviews_stray_runs_are_refused() {
 }
 
 #[test]
+fn a_content_control_and_alternate_content_hold_a_paragraphs_content_only_in_their_content() {
+    // The review of bayan-core#66 at a2b95a1 (comment 8046853653), its optional point, which the orchestrator confirmed: a content control's children are its properties, its end properties and its content (ECMA-376 Part 1 §17.5.2), and alternate content's are its branches (Part 3), but the check passed over both wherever a run stood under them, and accepted (j), (k) and (l) at a2b95a1.
+    const BEGIN: &str = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r>"#;
+    const END: &str = r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+    const PAGE: &str = r#"<w:r><w:instrText xml:space="preserve">PAGE </w:instrText></w:r>"#;
+    const DANGER: &str =
+        r#"<w:r><w:instrText xml:space="preserve">DDEAUTO x y</w:instrText></w:r>"#;
+    for paragraph in [
+        // (j) Directly in an inline content control, outside its content.
+        format!(
+            "<w:p><w:sdt><w:sdtPr/>{BEGIN}{PAGE}{DANGER}{END}<w:sdtContent><w:r><w:t>x</w:t></w:r></w:sdtContent></w:sdt></w:p>"
+        ),
+        // (k) In hyperlinks and a run directly in it.
+        format!(
+            r#"<w:p><w:sdt><w:sdtPr/><w:hyperlink w:anchor="a">{BEGIN}</w:hyperlink>{PAGE}<w:hyperlink w:anchor="a">{DANGER}{END}</w:hyperlink><w:sdtContent/></w:sdt></w:p>"#
+        ),
+        // (l) Directly in alternate content, outside its branches.
+        format!("<w:p><mc:AlternateContent>{BEGIN}{PAGE}{END}</mc:AlternateContent></w:p>"),
+        // And the other halves of these pairs on their own: a control's content outside a control, and a branch outside alternate content.
+        format!("<w:p><w:sdtContent>{BEGIN}{PAGE}{END}</w:sdtContent></w:p>"),
+        format!(r#"<w:p><mc:Choice Requires="w14">{BEGIN}{PAGE}{END}</mc:Choice></w:p>"#),
+    ] {
+        assert_refused(&body(&paragraph), Rejection::UnreadableField);
+    }
+    // Through their content they hold a paragraph's content: an inline control's content, the branches of alternate content in a paragraph, a block-level control's paragraph, and one in the other or in a hyperlink.
+    for content in [
+        format!(
+            "<w:p><w:sdt><w:sdtPr/><w:sdtContent>{BEGIN}{PAGE}{END}</w:sdtContent></w:sdt></w:p>"
+        ),
+        format!(
+            r#"<w:p><mc:AlternateContent><mc:Choice Requires="w14">{BEGIN}{PAGE}{END}</mc:Choice><mc:Fallback>{BEGIN}{PAGE}{END}</mc:Fallback></mc:AlternateContent></w:p>"#
+        ),
+        format!(
+            "<w:sdt><w:sdtPr/><w:sdtContent><w:p>{BEGIN}{PAGE}{END}</w:p></w:sdtContent></w:sdt>"
+        ),
+        format!(
+            r#"<w:p><w:sdt><w:sdtContent><mc:AlternateContent><mc:Choice Requires="w14">{BEGIN}{PAGE}{END}</mc:Choice></mc:AlternateContent></w:sdtContent></w:sdt></w:p>"#
+        ),
+        format!(
+            r#"<w:p><w:hyperlink w:anchor="a"><w:sdt><w:sdtContent>{BEGIN}{PAGE}{END}</w:sdtContent></w:sdt></w:hyperlink></w:p>"#
+        ),
+    ] {
+        assert_accepted(&body(&content));
+    }
+}
+
+#[test]
 fn a_tracked_change_counts_only_in_a_paragraphs_content() {
     // Found in the look through the check after the review of bayan-core#66 at 0e53cd5: a deletion directly in the body, around a paragraph, made the check read every run in it as deleted. With PRINT inserted and DATE deleted inside it, the check read DATE (accepted) and PRINTDATE (accepted) and accepted the package, while a Word that does not take the misplaced deletion for one reads PRINT, which sends commands to the printer.
     let begin = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r>"#;
