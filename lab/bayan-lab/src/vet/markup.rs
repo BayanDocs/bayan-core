@@ -19,7 +19,7 @@
 //!
 //! and the attributes that link to an address outside the document without a relationship: `href` and `src` on VML elements and `o:href` and `o:althref`, and a non-empty `action` on DrawingML's hyperlinks (`a:hlinkClick`, `a:hlinkHover`, `a:hlinkMouseOver`).
 //!
-//! For the fields ([`super::fields`]), every element is a barrier except those through which a field may run because Word reads their content in place, in the same story: the part roots, the body, paragraphs, runs, tracked changes, hyperlinks, smart tags, custom XML markup and bidirectional embeddings ([`THROUGH`]). Instruction text and field characters count only where Word reads them, as a run's content, `w:instrText` outside deletions and `w:delInstrText` inside one; anywhere else they are refused. Elements inside instruction text are refused, and so is every element but those of [`IN_TYPE`] where a field's type is still being read.
+//! For the fields ([`super::fields`]), every element is a barrier except those through which a field may run because Word reads their content in place, in the same story: the part roots, the body, paragraphs, runs, tracked changes, hyperlinks, smart tags, custom XML markup and bidirectional embeddings ([`THROUGH`]). Instruction text and field characters count only where Word reads them, as a run's content, `w:instrText` outside deletions and `w:delInstrText` inside one, and a run only where runs stand, not in run properties, field characters, instruction text or another run unless a barrier such as a text box stands between; anywhere else they are refused. Elements inside instruction text are refused, and so is every element but those of [`IN_TYPE`] where a field's type is still being read.
 //!
 //! [MS-DOCX]: https://learn.microsoft.com/en-us/openspecs/office_standards/ms-docx/
 //! [MS-OI29500]: https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/
@@ -372,6 +372,20 @@ impl<'r> Markup<'r> {
         }
     }
 
+    /// Whether an element here stands inside a run, run properties, a field character or instruction text with no barrier between: the nearest of these and the barriers among the open elements is not a barrier.
+    fn inside_run(&self) -> bool {
+        self.frames
+            .iter()
+            .rev()
+            .find(|frame| {
+                matches!(
+                    frame,
+                    Frame::Run | Frame::Quiet | Frame::Instruction(_) | Frame::Barrier
+                )
+            })
+            .is_some_and(|frame| *frame != Frame::Barrier)
+    }
+
     /// A WordprocessingML element: how it changes the way fields are followed.
     fn field_element(&mut self, start: &Start<'_, '_>, local: &str) -> Frame {
         match local {
@@ -424,7 +438,14 @@ impl<'r> Markup<'r> {
                     Frame::Quiet
                 }
             }
-            "r" => Frame::Run,
+            "r" => {
+                // Word reads runs only where runs stand, never in run properties, field characters, instruction text or another run (ECMA-376 Part 1 §17.3.2 and §17.3.3: neither a run's content nor its properties include runs), however deep: a run there would hold instruction text that the check reads and Word does not. A run behind a barrier, such as in a text box, is a run of its own.
+                if self.inside_run() {
+                    self.refuse(Rejection::UnreadableField);
+                    return Frame::Quiet;
+                }
+                Frame::Run
+            }
             "rPr" => Frame::Quiet,
             _ if THROUGH.binary_search(&local).is_ok() => Frame::Plain,
             _ => {

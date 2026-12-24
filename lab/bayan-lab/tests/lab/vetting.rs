@@ -1129,6 +1129,54 @@ fn the_reviews_placements_of_instruction_text_are_refused() {
 }
 
 #[test]
+fn runs_count_only_where_word_reads_them() {
+    // The security re-check of bayan-core#66 (comment 8045002561), R1: a run nested where Word reads no runs put the type DATE in front of DDEAUTO, and the check at 5e27278 accepted each of these.
+    const MASK: &str = r#"<w:r><w:instrText xml:space="preserve">DATE </w:instrText></w:r>"#;
+    const DDE: &str = r#"<w:instrText xml:space="preserve">DDEAUTO x y</w:instrText>"#;
+    let field = |runs: &str| {
+        format!(
+            r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r>{runs}<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#
+        )
+    };
+    for paragraph in [
+        // In run properties.
+        field(&format!("<w:r><w:rPr>{MASK}</w:rPr>{DDE}</w:r>")),
+        // In another run.
+        field(&format!("<w:r>{MASK}{DDE}</w:r>")),
+        // Through a hyperlink in run properties.
+        field(&format!(
+            r#"<w:r><w:rPr><w:hyperlink w:anchor="x">{MASK}</w:hyperlink></w:rPr>{DDE}</w:r>"#
+        )),
+        // In the field character that begins the field.
+        format!(
+            r#"<w:p><w:r><w:fldChar w:fldCharType="begin">{MASK}</w:fldChar></w:r><w:r>{DDE}</w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#
+        ),
+        // In instruction text, and through tracked changes in another run.
+        field(&format!(
+            r#"<w:r><w:instrText>{MASK}</w:instrText>{DDE}</w:r>"#
+        )),
+        field(&format!(
+            r#"<w:r><w:ins w:id="1" w:author="A">{MASK}</w:ins>{DDE}</w:r>"#
+        )),
+    ] {
+        assert_refused(&body(&paragraph), Rejection::UnreadableField);
+    }
+    // A run nested where Word reads none is refused outside fields too.
+    assert_refused_only(
+        &body("<w:p><w:r><w:rPr><w:r><w:t>x</w:t></w:r></w:rPr></w:r></w:p>"),
+        Rejection::UnreadableField,
+    );
+    // Runs behind a barrier are runs of their own: in a text box, VML or DrawingML, inside a run.
+    let vml = r#"<w:p><w:r><w:pict><v:shape><v:textbox><w:txbxContent><w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>PAGE</w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p>"#;
+    assert_accepted(&body(vml));
+    let drawing = r#"<w:p><w:r><w:drawing><wp:anchor><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:txbx><w:txbxContent><w:p><w:r><w:t>x</w:t></w:r></w:p></w:txbxContent></wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p>"#;
+    assert_accepted(&body(drawing));
+    // And runs where they stand: in paragraphs, hyperlinks, smart tags, custom XML, tracked changes and content controls.
+    let standing = r#"<w:p><w:r><w:t>a</w:t></w:r><w:hyperlink w:anchor="x"><w:r><w:t>b</w:t></w:r></w:hyperlink><w:smartTag w:uri="urn:x" w:element="y"><w:r><w:t>c</w:t></w:r></w:smartTag><w:customXml w:element="z"><w:r><w:t>d</w:t></w:r></w:customXml><w:ins w:id="1" w:author="A"><w:r><w:t>e</w:t></w:r></w:ins><w:sdt><w:sdtContent><w:r><w:t>f</w:t></w:r></w:sdtContent></w:sdt></w:p>"#;
+    assert_accepted(&body(standing));
+}
+
+#[test]
 fn field_characters_count_only_where_word_reads_them() {
     // The review of bayan-core#66: field characters count only where Word reads them, as instruction text does. Misplaced, one could end a field, for the check, before the type that Word reads (DDEAUTO); the earlier check refused these only as fields of no known type.
     for misplaced in [
