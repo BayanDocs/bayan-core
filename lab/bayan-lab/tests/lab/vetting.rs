@@ -1010,12 +1010,12 @@ fn markup_that_word_may_leave_out_cannot_hold_part_of_a_field() {
         instruction("DDE x y")
     );
     assert_refused(&body(&ignorable), Rejection::UnreadableField);
-    // After the type, the field's end in such an element.
+    // After the type, the field's end in such an element: a run there is no paragraph's content, so its field character is refused as unreadable (it was refused as a field across the element before that rule).
     let end = format!(
         r#"<w:p xmlns:x="urn:example:extension" mc:Ignorable="x"><w:r><w:fldChar w:fldCharType="begin"/></w:r>{}<x:wrapper><w:r><w:fldChar w:fldCharType="end"/></w:r></x:wrapper></w:p>"#,
         instruction("PAGE ")
     );
-    assert_refused_only(&body(&end), Rejection::SplitField);
+    assert_refused_only(&body(&end), Rejection::UnreadableField);
     // A content control that Word may fill in with other content.
     let control = format!(
         r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r>{}<w:sdt><w:sdtPr/><w:sdtContent><w:r><w:fldChar w:fldCharType="end"/></w:r></w:sdtContent></w:sdt></w:p>"#,
@@ -1174,6 +1174,56 @@ fn runs_count_only_where_word_reads_them() {
     // And runs where they stand: in paragraphs, hyperlinks, smart tags, custom XML, tracked changes and content controls.
     let standing = r#"<w:p><w:r><w:t>a</w:t></w:r><w:hyperlink w:anchor="x"><w:r><w:t>b</w:t></w:r></w:hyperlink><w:smartTag w:uri="urn:x" w:element="y"><w:r><w:t>c</w:t></w:r></w:smartTag><w:customXml w:element="z"><w:r><w:t>d</w:t></w:r></w:customXml><w:ins w:id="1" w:author="A"><w:r><w:t>e</w:t></w:r></w:ins><w:sdt><w:sdtContent><w:r><w:t>f</w:t></w:r></w:sdtContent></w:sdt></w:p>"#;
     assert_accepted(&body(standing));
+}
+
+#[test]
+fn field_markup_counts_only_in_a_paragraphs_runs() {
+    // The review of bayan-core#66 (comment 8045360118), required fix 1: a run directly in the body, between the paragraph that begins a field and the one with DDEAUTO, put the type PAGE in front of it, and the check at 0e53cd5 accepted the package. Word reads runs only as a paragraph's content.
+    let begin = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r>"#;
+    let end = r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+    let page = r#"<w:r><w:instrText xml:space="preserve">PAGE </w:instrText></w:r>"#;
+    let around = |stray: &str| {
+        format!(
+            "<w:p>{begin}</w:p>{stray}<w:p><w:r><w:instrText>DDEAUTO x y</w:instrText></w:r>{end}</w:p>"
+        )
+    };
+    for stray in [
+        page.to_owned(),
+        // In elements that hold a paragraph's content, but directly in the body.
+        format!(r#"<w:hyperlink w:anchor="x">{page}</w:hyperlink>"#),
+        format!(r#"<w:smartTag w:uri="urn:x" w:element="y">{page}</w:smartTag>"#),
+        format!(r#"<w:customXml w:element="z">{page}</w:customXml>"#),
+        format!(r#"<w:bdo w:val="rtl">{page}</w:bdo>"#),
+        format!(r#"<w:ins w:id="1" w:author="A">{page}</w:ins>"#),
+        format!("<w:sdt><w:sdtContent>{page}</w:sdtContent></w:sdt>"),
+    ] {
+        assert_refused(&body(&around(&stray)), Rejection::UnreadableField);
+    }
+    // A run with field markup in a branch of Markup Compatibility inside another run, and one in an unknown element in a paragraph.
+    let in_branch = format!(
+        r#"<w:p><w:r><mc:AlternateContent><mc:Choice Requires="w14">{begin}{page}{end}</mc:Choice></mc:AlternateContent></w:r></w:p>"#
+    );
+    assert_refused(&body(&in_branch), Rejection::UnreadableField);
+    let wrapped = format!(r#"<w:p><x:wrap xmlns:x="urn:x">{begin}{page}{end}</x:wrap></w:p>"#);
+    assert_refused(&body(&wrapped), Rejection::UnreadableField);
+    // A field in a paragraph's content is read, whatever holds its runs.
+    for content in [
+        format!("{begin}{page}{end}"),
+        format!(r#"<w:hyperlink w:anchor="x">{begin}{page}{end}</w:hyperlink>"#),
+        format!(r#"<w:smartTag w:uri="urn:x" w:element="y">{begin}{page}{end}</w:smartTag>"#),
+        format!(r#"<w:customXml w:element="z">{begin}{page}{end}</w:customXml>"#),
+        format!(r#"<w:dir w:val="rtl">{begin}{page}{end}</w:dir>"#),
+        format!(r#"<w:ins w:id="1" w:author="A">{begin}{page}{end}</w:ins>"#),
+        format!("<w:sdt><w:sdtContent>{begin}{page}{end}</w:sdtContent></w:sdt>"),
+        format!(r#"<w:fldSimple w:instr="PAGE">{begin}{page}{end}</w:fldSimple>"#),
+        format!(
+            r#"<mc:AlternateContent><mc:Choice Requires="w14">{begin}{page}{end}</mc:Choice></mc:AlternateContent>"#
+        ),
+    ] {
+        assert_accepted(&body(&format!("<w:p>{content}</w:p>")));
+    }
+    // A run outside any paragraph that holds no field markup is left to Word.
+    assert_accepted(&body("<w:p/><w:r><w:t>x</w:t></w:r><w:p/>"));
 }
 
 #[test]

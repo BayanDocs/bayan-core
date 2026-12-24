@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use super::Rejection;
 use super::fields::{ACCEPTED, ACTIVE, Instruction, MAX_INSTRUCTION};
 use super::lists::{Verdicts, parse_approved_list, parse_rejection_report};
-use super::markup::{BOUND, IN_TYPE, SPELLINGS, THROUGH};
+use super::markup::{BOUND, IN_TYPE, PARAGRAPH_CONTENT, SPELLINGS, THROUGH};
 use super::policy::{Samples, names_crash_or_fuzz, pattern_matches};
 use crate::hash::Sha256;
 use crate::manifest::Tier;
@@ -49,7 +49,12 @@ fn the_two_names_of_each_namespace_are_one_vocabulary() {
 #[test]
 fn the_markup_lists_are_sorted_and_unique() {
     // The handler looks elements up in them by binary search.
-    for list in [&THROUGH[..], &IN_TYPE[..], &BOUND[..]] {
+    for list in [
+        &THROUGH[..],
+        &IN_TYPE[..],
+        &BOUND[..],
+        &PARAGRAPH_CONTENT[..],
+    ] {
         assert!(list.windows(2).all(|pair| pair[0] < pair[1]), "{list:?}");
     }
     // The elements that make up fields are handled before either list is consulted.

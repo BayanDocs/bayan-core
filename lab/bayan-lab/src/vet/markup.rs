@@ -19,7 +19,7 @@
 //!
 //! and the attributes that link to an address outside the document without a relationship: `href` and `src` on VML elements and `o:href` and `o:althref`, and a non-empty `action` on DrawingML's hyperlinks (`a:hlinkClick`, `a:hlinkHover`, `a:hlinkMouseOver`).
 //!
-//! For the fields ([`super::fields`]), every element is a barrier except those through which a field may run because Word reads their content in place, in the same story: the part roots, the body, paragraphs, runs, tracked changes, hyperlinks, smart tags, custom XML markup and bidirectional embeddings ([`THROUGH`]). Instruction text and field characters count only where Word reads them, as a run's content, `w:instrText` outside deletions and `w:delInstrText` inside one, and a run only where runs stand, not in run properties, field characters, instruction text or another run unless a barrier such as a text box stands between; anywhere else they are refused. Elements inside instruction text are refused, and so is every element but those of [`IN_TYPE`] where a field's type is still being read.
+//! For the fields ([`super::fields`]), every element is a barrier except those through which a field may run because Word reads their content in place, in the same story: the part roots, the body, paragraphs, runs, tracked changes, hyperlinks, smart tags, custom XML markup and bidirectional embeddings ([`THROUGH`]). Instruction text and field characters count only where Word reads them, as a run's content, `w:instrText` outside deletions and `w:delInstrText` inside one, and a run only where runs stand, as a paragraph's content ([`PARAGRAPH_CONTENT`]) and not in run properties, field characters, instruction text or another run unless a barrier such as a text box stands between; anywhere else they are refused. Elements inside instruction text are refused, and so is every element but those of [`IN_TYPE`] where a field's type is still being read.
 //!
 //! [MS-DOCX]: https://learn.microsoft.com/en-us/openspecs/office_standards/ms-docx/
 //! [MS-OI29500]: https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/
@@ -175,6 +175,45 @@ pub const BOUND: [&str; 18] = [
     "text",
 ];
 
+/// The WordprocessingML elements, besides content controls (`w:sdt`), that hold a paragraph's content, sorted: a run counts as a paragraph's content when only these, content controls and branches of Markup Compatibility stand between it and its paragraph (ECMA-376 Part 1 §17.3: runs are a paragraph's content): hyperlinks, smart tags, custom XML, content controls' content, simple fields, tracked insertions, deletions and moves, and bidirectional elements. Ruby stands inside a run, so a run in its text is no paragraph's content: field markup there is refused.
+pub const PARAGRAPH_CONTENT: [&str; 11] = [
+    "bdo",
+    "customXml",
+    "del",
+    "dir",
+    "fldSimple",
+    "hyperlink",
+    "ins",
+    "moveFrom",
+    "moveTo",
+    "sdtContent",
+    "smartTag",
+];
+
+/// Where an open element stands, for the rules that need an element's context: whether a run is part of a paragraph's content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// A paragraph (`w:p`).
+    Paragraph,
+    /// An element that holds a paragraph's content ([`PARAGRAPH_CONTENT`], and content controls).
+    Content,
+    /// A branch of Markup Compatibility (`mc:AlternateContent`, `mc:Choice`, `mc:Fallback`), which Word removes before it reads the markup.
+    Branch,
+    /// Any other element.
+    Other,
+}
+
+/// Where an element stands ([`Place`]), by its vocabulary and local name.
+fn place(ns: Option<Ns>, local: &str) -> Place {
+    match (ns, local) {
+        (Some(Ns::W), "p") => Place::Paragraph,
+        (Some(Ns::W), "sdt") => Place::Content,
+        (Some(Ns::W), local) if PARAGRAPH_CONTENT.binary_search(&local).is_ok() => Place::Content,
+        (Some(Ns::Mc), "AlternateContent" | "Choice" | "Fallback") => Place::Branch,
+        _ => Place::Other,
+    }
+}
+
 /// The properties of a content control (`w:sdtPr`) being read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Control {
@@ -191,8 +230,10 @@ struct Control {
 enum Frame {
     /// An element through which fields run ([`THROUGH`]).
     Plain,
-    /// A run (`w:r`), the only element whose instruction text Word reads.
+    /// A run (`w:r`) that is part of a paragraph's content, the only element whose instruction text and field characters Word reads.
     Run,
+    /// A run outside any paragraph's content, such as one directly in the body: Word reads runs only as a paragraph's content (ECMA-376 Part 1 §17.3), so instruction text and field characters in it are refused.
+    StrayRun,
     /// An element that holds no characters (`w:rPr`, `w:fldChar`): its content is not checked against [`IN_TYPE`].
     Quiet,
     /// A tracked insertion or a move's destination (`w:ins`, `w:moveTo`).
@@ -222,6 +263,8 @@ pub struct Markup<'r> {
     spellings: [u8; SPELLINGS.len()],
     /// The content control properties being read, innermost last.
     controls: Vec<Control>,
+    /// Where each open element stands, outermost first, alongside [`Markup::frames`].
+    places: Vec<Place>,
 }
 
 impl<'r> Markup<'r> {
@@ -236,6 +279,7 @@ impl<'r> Markup<'r> {
             quiet: 0,
             spellings: [0; SPELLINGS.len()],
             controls: Vec::new(),
+            places: Vec::new(),
         }
     }
 
@@ -385,10 +429,23 @@ impl<'r> Markup<'r> {
             .find(|frame| {
                 matches!(
                     frame,
-                    Frame::Run | Frame::Quiet | Frame::Instruction(_) | Frame::Barrier
+                    Frame::Run
+                        | Frame::StrayRun
+                        | Frame::Quiet
+                        | Frame::Instruction(_)
+                        | Frame::Barrier
                 )
             })
             .is_some_and(|frame| *frame != Frame::Barrier)
+    }
+
+    /// Whether a run here is part of a paragraph's content: between it and the nearest paragraph stand only elements that hold a paragraph's content and branches of Markup Compatibility.
+    fn in_paragraph(&self) -> bool {
+        self.places
+            .iter()
+            .rev()
+            .find(|place| !matches!(place, Place::Content | Place::Branch))
+            == Some(&Place::Paragraph)
     }
 
     /// A WordprocessingML element: how it changes the way fields are followed.
@@ -449,7 +506,12 @@ impl<'r> Markup<'r> {
                     self.refuse(Rejection::UnreadableField);
                     return Frame::Quiet;
                 }
-                Frame::Run
+                // Word reads runs only as a paragraph's content; one anywhere else, such as directly in the body between two paragraphs, would hold field markup that the check reads and Word does not.
+                if self.in_paragraph() {
+                    Frame::Run
+                } else {
+                    Frame::StrayRun
+                }
             }
             "rPr" => Frame::Quiet,
             _ if THROUGH.binary_search(&local).is_ok() => Frame::Plain,
@@ -519,6 +581,7 @@ impl Handler for Markup<'_> {
             self.quiet += 1;
         }
         self.frames.push(frame);
+        self.places.push(place(ns, name.local));
     }
 
     fn end(&mut self, _name: Name<'_>) {
@@ -528,8 +591,9 @@ impl Handler for Markup<'_> {
             Some(Frame::Quiet) => self.quiet = self.quiet.saturating_sub(1),
             Some(Frame::Barrier) => self.fields.close_barrier(self.reasons),
             Some(Frame::Simple) => self.fields.end_simple(self.reasons),
-            Some(Frame::Plain | Frame::Run | Frame::Instruction(_)) | None => {}
+            Some(Frame::Plain | Frame::Run | Frame::StrayRun | Frame::Instruction(_)) | None => {}
         }
+        self.places.pop();
         let depth = self.frames.len();
         if let Some(control) = self.controls.pop_if(|control| control.depth == depth) {
             self.judge(control);
