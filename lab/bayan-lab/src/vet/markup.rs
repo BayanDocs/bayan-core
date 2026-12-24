@@ -1,6 +1,6 @@
 //! The safety check's rules for the XML of a part: the elements and attributes that embed, link, load or run something, and the fields ([`super::fields`]).
 //!
-//! Every XML part of the package is read with bayan-xml and every element is looked at, in every branch of Markup Compatibility and inside elements of namespaces the check does not know: unlike the tagger, which takes the branch that Word would take and skips unknown extensions, the check cannot know which branch Word takes or which content Word processes (`mc:ProcessContent`), so it refuses whatever any of them holds. Elements are recognized by their namespace, in its Transitional or Strict spelling ([`crate::scan::vocabulary`]), and their local name, which XML compares exactly.
+//! Every XML part of the package is read with bayan-xml and every element is looked at, in every branch of Markup Compatibility and inside elements of namespaces the check does not know: unlike the tagger, which takes the branch that Word would take and skips unknown extensions, the check cannot know which branch Word takes or which content Word processes (`mc:ProcessContent`), so it refuses whatever any of them holds. Elements are recognized by their namespace, in its Transitional or Strict spelling ([`crate::scan::vocabulary`]), and their local name, which XML compares exactly. A part must write each namespace that has both under one of them only ([`SPELLINGS`]): Word may read only the name that the part's conformance class uses, so that markup under the other, such as instruction text, would be markup that the check reads and Word does not.
 //!
 //! The elements the check refuses, wherever they are:
 //!
@@ -33,6 +33,70 @@ use crate::scan::vocabulary::{Ns, namespace};
 
 /// The namespace of Word 2012's drawing extensions (`wp15`), which the tagger's vocabulary does not list.
 const WP15: &str = "http://schemas.microsoft.com/office/word/2012/wordprocessingDrawing";
+
+/// The namespaces that ISO/IEC 29500 names twice, by their Transitional and their Strict name, both of which the check reads as one vocabulary ([`namespace`]); the most frequent first, because every element's and attribute's namespace is looked up here. A part must write each of them under one name only.
+pub const SPELLINGS: [(&str, &str); 15] = [
+    (
+        "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+        "http://purl.oclc.org/ooxml/wordprocessingml/main",
+    ),
+    (
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+        "http://purl.oclc.org/ooxml/officeDocument/relationships",
+    ),
+    (
+        "http://schemas.openxmlformats.org/drawingml/2006/main",
+        "http://purl.oclc.org/ooxml/drawingml/main",
+    ),
+    (
+        "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing",
+        "http://purl.oclc.org/ooxml/drawingml/wordprocessingDrawing",
+    ),
+    (
+        "http://schemas.openxmlformats.org/drawingml/2006/picture",
+        "http://purl.oclc.org/ooxml/drawingml/picture",
+    ),
+    (
+        "http://schemas.openxmlformats.org/officeDocument/2006/math",
+        "http://purl.oclc.org/ooxml/officeDocument/math",
+    ),
+    (
+        "http://schemas.openxmlformats.org/drawingml/2006/chart",
+        "http://purl.oclc.org/ooxml/drawingml/chart",
+    ),
+    (
+        "http://schemas.openxmlformats.org/drawingml/2006/chartDrawing",
+        "http://purl.oclc.org/ooxml/drawingml/chartDrawing",
+    ),
+    (
+        "http://schemas.openxmlformats.org/drawingml/2006/diagram",
+        "http://purl.oclc.org/ooxml/drawingml/diagram",
+    ),
+    (
+        "http://schemas.openxmlformats.org/drawingml/2006/lockedCanvas",
+        "http://purl.oclc.org/ooxml/drawingml/lockedCanvas",
+    ),
+    (
+        "http://schemas.openxmlformats.org/officeDocument/2006/extended-properties",
+        "http://purl.oclc.org/ooxml/officeDocument/extendedProperties",
+    ),
+    (
+        "http://schemas.openxmlformats.org/officeDocument/2006/custom-properties",
+        "http://purl.oclc.org/ooxml/officeDocument/customProperties",
+    ),
+    (
+        "http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes",
+        "http://purl.oclc.org/ooxml/officeDocument/docPropsVTypes",
+    ),
+    (
+        "http://schemas.openxmlformats.org/officeDocument/2006/customXml",
+        "http://purl.oclc.org/ooxml/officeDocument/customXml",
+    ),
+    (
+        "http://schemas.openxmlformats.org/schemaLibrary/2006/main",
+        "http://purl.oclc.org/ooxml/schemaLibrary/main",
+    ),
+];
 
 /// The VML namespaces whose elements can carry `href` or `src`: VML itself, its Office, Word, Excel and PowerPoint extensions.
 const VML_NAMESPACES: [&str; 5] = [
@@ -121,6 +185,8 @@ pub struct Markup<'r> {
     deleted: usize,
     /// Open elements that hold no characters ([`Frame::Quiet`]).
     quiet: usize,
+    /// For each namespace of [`SPELLINGS`], the names under which the part has written it so far: 1 for the Transitional name, 2 for the Strict one.
+    spellings: [u8; SPELLINGS.len()],
 }
 
 impl<'r> Markup<'r> {
@@ -133,6 +199,7 @@ impl<'r> Markup<'r> {
             inserted: 0,
             deleted: 0,
             quiet: 0,
+            spellings: [0; SPELLINGS.len()],
         }
     }
 
@@ -151,6 +218,30 @@ impl<'r> Markup<'r> {
 
     fn refuse(&mut self, reason: Rejection) {
         self.reasons.insert(reason);
+    }
+
+    /// Notes the name under which the part writes a namespace of [`SPELLINGS`], and refuses the part once it has written one under both: the check reads them as one vocabulary, and Word may read only the one that the part's conformance class uses, so that markup under the other name, such as instruction text, would be markup that the check reads and Word does not.
+    fn spelling(&mut self, uri: &str) {
+        let found = SPELLINGS
+            .iter()
+            .enumerate()
+            .find_map(|(index, (transitional, strict))| {
+                if uri == *transitional {
+                    Some((index, 1))
+                } else if uri == *strict {
+                    Some((index, 2))
+                } else {
+                    None
+                }
+            });
+        if let Some((index, name)) = found
+            && let Some(written) = self.spellings.get_mut(index)
+        {
+            *written |= name;
+            if *written == 3 {
+                self.refuse(Rejection::MixedSpellings);
+            }
+        }
     }
 
     /// The elements the check refuses wherever they are.
@@ -311,6 +402,10 @@ fn is_on(value: Option<Value<'_>>) -> bool {
 impl Handler for Markup<'_> {
     fn start(&mut self, start: &Start<'_, '_>) {
         let name = start.name();
+        self.spelling(name.namespace);
+        for (attribute, _) in start.attributes() {
+            self.spelling(attribute.namespace);
+        }
         let ns = namespace(name.namespace).map(|(ns, _)| ns);
         self.field_code(ns, name.local);
         self.element(start, name.namespace, ns, name.local);

@@ -81,6 +81,8 @@ pub enum Rejection {
     UnresolvableTarget,
     /// A relationship of a kind that Word reads as XML whose target is not an XML part that the check reads.
     UnreadTarget,
+    /// An XML part that writes a namespace under both its Transitional and its Strict name, which the check reads as one vocabulary and Word may not.
+    MixedSpellings,
     /// Macros: a VBA project or its data, or customizations that bind keys, toolbars, ribbon controls or form fields to macros.
     Macros,
     /// An embedded or linked OLE object, or an embedded package.
@@ -153,6 +155,7 @@ impl Rejection {
             Self::ExternalRelationship,
             Self::UnresolvableTarget,
             Self::UnreadTarget,
+            Self::MixedSpellings,
             Self::Macros,
             Self::EmbeddedObject,
             Self::ActiveX,
@@ -234,6 +237,9 @@ impl Rejection {
             Self::UnresolvableTarget => "an internal relationship whose target is not a part name",
             Self::UnreadTarget => {
                 "a relationship of a kind that Word reads as XML whose target is not an XML part that the check reads"
+            }
+            Self::MixedSpellings => {
+                "an XML part that writes a namespace under both its Transitional and its Strict name, which the check reads as one and Word may not"
             }
             Self::Macros => {
                 "macros: a VBA project or its data, or customizations that bind keys, toolbars, ribbon controls or form fields to macros"

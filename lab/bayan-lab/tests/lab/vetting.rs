@@ -1128,6 +1128,42 @@ fn field_characters_count_only_where_word_reads_them() {
 }
 
 #[test]
+fn a_part_writes_each_namespace_under_one_name() {
+    // The review of bayan-core#66: instruction text under WordprocessingML's Strict name, in a part that writes it under its Transitional name, would set the type that the check reads (PAGE) in front of the one that Word may read (DDEAUTO).
+    const STRICT: &str = "http://purl.oclc.org/ooxml/wordprocessingml/main";
+    let strict_run = format!(
+        r#"<s:r xmlns:s="{STRICT}"><s:instrText xml:space="preserve">PAGE </s:instrText></s:r>"#
+    );
+    let field = field_around(&format!("{strict_run}{}", instruction("DDEAUTO x y")));
+    assert_refused(&body(&field), Rejection::MixedSpellings);
+    // Also with the Strict name's prefix declared ignorable.
+    let ignorable = format!(
+        r#"<w:p xmlns:s="{STRICT}" mc:Ignorable="s"><w:r><w:fldChar w:fldCharType="begin"/></w:r><s:r><s:instrText xml:space="preserve">PAGE </s:instrText></s:r>{}<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+        instruction("DDEAUTO x y")
+    );
+    assert_refused(&body(&ignorable), Rejection::MixedSpellings);
+    // An attribute under the other name.
+    let attribute = format!(
+        r#"<w:p><w:r><w:fldChar xmlns:s="{STRICT}" s:fldCharType="begin"/></w:r>{}<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+        instruction("PAGE")
+    );
+    assert_refused_only(&body(&attribute), Rejection::MixedSpellings);
+    // The relationships' namespace too.
+    let linked = r#"<w:p><w:hyperlink r:id="rId9"/><w:hyperlink xmlns:sr="http://purl.oclc.org/ooxml/officeDocument/relationships" sr:id="rId9"/></w:p>"#;
+    assert!(reasons(&body(linked)).contains(&Rejection::MixedSpellings));
+    // A part written under the Strict names only is read like any other.
+    let strict = format!(
+        r#"<w:document xmlns:w="{STRICT}"><w:body><w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>PAGE</w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:body></w:document>"#
+    );
+    assert_accepted(&Docx::with_main(DOCUMENT_TYPE, strict.as_bytes()).bytes());
+    let active = strict.replace("PAGE", "DDEAUTO x y");
+    assert_refused_only(
+        &Docx::with_main(DOCUMENT_TYPE, active.as_bytes()).bytes(),
+        Rejection::ActiveField("DDEAUTO"),
+    );
+}
+
+#[test]
 fn content_that_word_fills_in_from_custom_xml_data() {
     // Word 2013's data binding fills a rich text content control with a whole document kept, escaped, in a custom XML part.
     let rich = r#"<w:sdt><w:sdtPr><w15:dataBinding xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" w:xpath="/root[1]/content[1]" w:storeItemID="{00000000-0000-0000-0000-000000000000}"/><w:richText/></w:sdtPr><w:sdtContent><w:p/></w:sdtContent></w:sdt>"#;

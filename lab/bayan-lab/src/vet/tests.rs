@@ -5,10 +5,11 @@ use std::collections::BTreeSet;
 use super::Rejection;
 use super::fields::{ACCEPTED, ACTIVE, Instruction, MAX_INSTRUCTION};
 use super::lists::{Verdicts, parse_approved_list, parse_rejection_report};
-use super::markup::{IN_TYPE, THROUGH};
+use super::markup::{IN_TYPE, SPELLINGS, THROUGH};
 use super::policy::{Samples, names_crash_or_fuzz, pattern_matches};
 use crate::hash::Sha256;
 use crate::manifest::Tier;
+use crate::scan::vocabulary::namespace;
 
 fn classify(instruction: &str) -> Option<Rejection> {
     Instruction::of(instruction).classify()
@@ -26,6 +27,22 @@ fn the_field_lists_are_sorted_disjoint_and_upper_case() {
     }
     for name in ACTIVE {
         assert!(!ACCEPTED.contains(&name), "{name}");
+    }
+}
+
+#[test]
+fn the_two_names_of_each_namespace_are_one_vocabulary() {
+    // A part may write each of these namespaces under one of its names only; the check reads both as one vocabulary.
+    let mut names = BTreeSet::new();
+    for (transitional, strict) in SPELLINGS {
+        assert!(names.insert(transitional) && names.insert(strict));
+        assert!(
+            strict.starts_with("http://purl.oclc.org/ooxml/"),
+            "{strict}"
+        );
+        let (ns, is_strict) = namespace(transitional).unwrap();
+        assert!(!is_strict, "{transitional}");
+        assert_eq!(namespace(strict), Some((ns, true)), "{strict}");
     }
 }
 
@@ -283,28 +300,29 @@ fn kind(reason: Rejection) -> usize {
         Rejection::ExternalRelationship => 18,
         Rejection::UnresolvableTarget => 19,
         Rejection::UnreadTarget => 20,
-        Rejection::Macros => 21,
-        Rejection::EmbeddedObject => 22,
-        Rejection::ActiveX => 23,
-        Rejection::AltChunk => 24,
-        Rejection::DataBinding => 25,
-        Rejection::EmbeddedFonts => 26,
-        Rejection::DigitalSignature => 27,
-        Rejection::SvgPicture => 28,
-        Rejection::Metafile => 29,
-        Rejection::WebExtension => 30,
-        Rejection::PrinterSettings => 31,
-        Rejection::MailMerge => 32,
-        Rejection::SubdocumentOrFrame => 33,
-        Rejection::AttachedTemplate => 34,
-        Rejection::SchemaLibrary => 35,
-        Rejection::OnlineVideo => 36,
-        Rejection::OutsideLink => 37,
-        Rejection::ActiveField(_) => 38,
-        Rejection::UnknownField => 39,
-        Rejection::ComputedFieldType => 40,
-        Rejection::SplitField => 41,
-        Rejection::UnreadableField => 42,
+        Rejection::MixedSpellings => 21,
+        Rejection::Macros => 22,
+        Rejection::EmbeddedObject => 23,
+        Rejection::ActiveX => 24,
+        Rejection::AltChunk => 25,
+        Rejection::DataBinding => 26,
+        Rejection::EmbeddedFonts => 27,
+        Rejection::DigitalSignature => 28,
+        Rejection::SvgPicture => 29,
+        Rejection::Metafile => 30,
+        Rejection::WebExtension => 31,
+        Rejection::PrinterSettings => 32,
+        Rejection::MailMerge => 33,
+        Rejection::SubdocumentOrFrame => 34,
+        Rejection::AttachedTemplate => 35,
+        Rejection::SchemaLibrary => 36,
+        Rejection::OnlineVideo => 37,
+        Rejection::OutsideLink => 38,
+        Rejection::ActiveField(_) => 39,
+        Rejection::UnknownField => 40,
+        Rejection::ComputedFieldType => 41,
+        Rejection::SplitField => 42,
+        Rejection::UnreadableField => 43,
     }
 }
 
@@ -314,8 +332,8 @@ fn every_reason_is_listed_with_a_fixed_and_distinct_message() {
     // In the order of the report, each once.
     assert!(all.windows(2).all(|pair| pair[0] < pair[1]));
     let kinds: BTreeSet<usize> = all.iter().map(|reason| kind(*reason)).collect();
-    assert_eq!(kinds, (0..=42).collect());
-    assert_eq!(all.len(), 42 + ACTIVE.len());
+    assert_eq!(kinds, (0..=43).collect());
+    assert_eq!(all.len(), 43 + ACTIVE.len());
     let messages: BTreeSet<String> = all.iter().map(|reason| reason.message()).collect();
     assert_eq!(messages.len(), all.len());
     for message in &messages {
