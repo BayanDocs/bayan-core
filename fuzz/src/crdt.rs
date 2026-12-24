@@ -699,7 +699,7 @@ fn check_poisoned(doc: &Doc, handles: &Handles) -> UndoManager {
         doc.checkout(&Version::decode(empty).expect("the empty version"))
             .is_err()
     );
-    doc.checkout_latest();
+    assert_eq!(doc.checkout_latest(), Ok(()));
     doc.commit();
     doc.commit_without_undo();
     assert!(!doc.is_detached() && !doc.has_pending_changes());
@@ -790,7 +790,7 @@ mod tests {
             assert!(seed.len() > 1 + BODY, "{} bytes", seed.len());
             assert_eq!(&seed[1..5], b"loro", "a Loro blob starts with its magic");
         }
-        // Every seed but CORE-004's crafted one imports into its base (or is refused for the limits it is offered with), and none panics: Loro 1.17.1 refuses the crafted one as malformed, where 1.16.2 panicked.
+        // Every seed but CORE-004's crafted one imports into its base (or is refused for the limits it is offered with), and none panics: Loro refuses the crafted one as malformed since 1.17.1, where 1.16.2 panicked.
         for seed in &corpus.seeds {
             let doc = Doc::new(PeerId(11), &FAMILIES).unwrap();
             let base = &corpus.bases[usize::from(seed[0] >> 1) % corpus.bases.len()];

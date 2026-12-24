@@ -296,7 +296,7 @@ fn snapshots_shallow_snapshots_and_checkout() {
     loaded.checkout(&first).unwrap();
     assert!(loaded.is_detached());
     assert_eq!(loaded.main_story().text(), "first");
-    loaded.checkout_latest();
+    loaded.checkout_latest().unwrap();
     assert_eq!(loaded.main_story().text(), "first second");
     // A shallow snapshot keeps the state but not the trimmed history.
     let shallow = a.export_shallow_snapshot(&a.version()).unwrap();
