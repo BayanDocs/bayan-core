@@ -172,20 +172,12 @@ pub const LAYERS: [Layer; 11] = [
         "Fidelity Lab",
         &["bayan-lab", "bayan-lab-compare", "bayan-lab-layout"],
     ),
-    (
-        "Spikes",
-        &[
-            "crdt-model",
-            "crdt-model-automerge",
-            "crdt-workload",
-            "text-pipeline",
-        ],
-    ),
+    ("Spikes", &["crdt-model", "crdt-workload", "text-pipeline"]),
     ("Build tools", &["lint-canary", "xtask"]),
 ];
 
 /// Workspace members whose code that ships may reach the outside world, each with what it may use and the reason: whole modules of Rust's standard library that exist for the outside world, or exactly some items of them. The engine never touches the outside world itself (ADR-0012 §5). After its runs, the Clippy step checks that the code that ships of every other member names none of `std::env`, `std::fs`, `std::net`, `std::process` and `std::time` and uses none of the items of `ITEMS` in `outside_world.rs`, through which std reaches the outside world outside those modules (the file-system methods of `std::path::Path`, `RandomState`, threads without a stack size, sleeping and timeouts, backtraces, `available_parallelism`, the operating system's errors of `std::io::Error` and the standard streams), except the uses of an item in a file that [`APPROVED_ITEMS`] approves, counted; this includes the strings of attributes. It reads every line of the Rust files that the compiler compiled into each member's units that are not tests, as their dependency files list them, so tests may use these modules and items in integration tests and in modules declared with `#[cfg(test)] mod name;`, never in a test module written in place (`outside_world.rs`). xtask reads the source text itself, so no attribute can switch the check off. An entry that lists whole modules is a tool that reaches the outside world anyway: its code is not checked for `ITEMS`, and with `std::env` its units that ship may read any environment variable while they are compiled, where the Clippy step allows the others only Cargo's `CARGO_PKG_*` and Clippy's own (`dep_info.rs`). An entry that lists items allows exactly those, named right after their module, and none of `ITEMS`. It covers the standard library in the workspace's own code, as far as its model of the source text reaches: its rules cover the forms of naming these modules and items found so far, and `outside_world.rs` lists what it does not see, such as a dependency's re-export of std. A member that the list does not name may not depend on one that it names, except for its tests, and the list cannot go stale: an entry for a member that does not exist, or a module or item that the member's code that ships no longer uses, fails too.
-pub const OUTSIDE_WORLD: [Exemption; 8] = [
+pub const OUTSIDE_WORLD: [Exemption; 7] = [
     Exemption {
         member: "bayan-cli",
         uses: Uses::Modules(&["std::env", "std::process"]),
@@ -205,11 +197,6 @@ pub const OUTSIDE_WORLD: [Exemption; 8] = [
         member: "crdt-model",
         uses: Uses::Modules(&["std::env", "std::fs", "std::process", "std::time"]),
         reason: "the CORE-004 spike's command-line tool, which never ships: it reads its command line (`std::env`), times its benchmarks and runs (`std::time`), writes its results and fuzzing corpora (`std::fs`) and runs its fuzzer in child processes that it restarts after an abort (`std::process`); listed with whole modules, as a spike, so that what else it uses of the outside world, such as its scoped threads and their stack size, needs no list of its own",
-    },
-    Exemption {
-        member: "crdt-model-automerge",
-        uses: Uses::Modules(&["std::env", "std::fs", "std::process", "std::time"]),
-        reason: "the CORE-004 spike's comparison with Automerge, which never ships: it reads its command line (`std::env`), times its runs (`std::time`), writes its results (`std::fs`) and reports how it ended through its exit status (`std::process`); listed with whole modules, as a spike",
     },
     Exemption {
         member: "crdt-workload",
