@@ -1,5 +1,7 @@
 //! A reader of the GitHub Actions workflows in `.github/workflows/`, for the tests of `verify.rs` that check them: the events that start a workflow, its jobs, each job's steps, and the commands of their scripts. It reads YAML in the block style that the workflows use, at any indentation, and refuses every form it cannot read instead of passing over it, because a test that cannot see a job passes a workflow that breaks the test's rule (the review of bayan-core#61): flow style for the events, the jobs, the steps, a step or a step's `with:` (`on: [push]`, `steps: [...]`, `- {run: …}`, `with: {…}`), a line that is no key where a key must stand, keys of one mapping at different indentations, a quoted value that does not end on its line, anchors, aliases and merge keys, and tabs in the indentation. It reads a quoted value whole up to its closing quote, as YAML does, so that a `#` inside the quotes starts no comment, decodes the quotes' escapes before it looks for commands, and compares the names of actions in any letter case, as GitHub compares the names of owners and repositories (the second review of bayan-core#61).
 //!
+//! The checks of the artifacts that jobs hand each other (FU-36) are in `downloads.rs`; they read every workflow through the stricter reader of `strict.rs` first, which refuses, among other forms, the quoted keys and escapes that this reader reads.
+//!
 //! What the tests still cannot see, so that review has to (the decision on bayan-core#61 lists them): a compiler that another program starts, other than `scripts/dev-setup.sh`, such as a program of the repository or of a tool (`python3 fuzz/ci.py` runs `cargo fuzz`, and `make`, `npm run` or a script file could run anything), the JavaScript that `actions/github-script` runs, or a container that a `docker://` action runs with its `args:`; a program named through a variable (`$CARGO build`) or written into a script by an expression `${{ … }}`; a step's `shell:` template, which names the program that runs the step's script (`shell: cargo run --quiet -- {0}` would build); the CodeQL command-line tool run from a script (`codeql database create --language=rust`); and `env:` or `working-directory:` on the two check steps, which can change what the checks see (another `CARGO_HOME`, another folder) while the steps read the same. A local action (`uses: ./…`), whose steps the reader does not read, counts as building instead.
 
 /// A line of a workflow that holds something, with the lines indented below it. Blank lines and lines that hold only a comment are left out, also inside scripts, where `#` starts a comment too.
@@ -768,6 +770,9 @@ pub fn supply_chain_order(
     }
     Ok((building, problems))
 }
+
+pub mod downloads;
+pub mod strict;
 
 #[cfg(test)]
 mod tests;
