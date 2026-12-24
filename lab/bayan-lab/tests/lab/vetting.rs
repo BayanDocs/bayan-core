@@ -1296,6 +1296,28 @@ fn a_part_writes_each_namespace_under_one_name() {
 }
 
 #[test]
+fn a_content_control_has_one_block_of_properties() {
+    // The review of bayan-core#66 (comment 8045360118), required fix 2: with its properties in two blocks, a binding in one and the picture in the other, a picture control escaped the rule for bound controls, and the check at 0e53cd5 accepted both packages.
+    let binding = r#"<w:dataBinding w:xpath="/root[1]/pic[1]" w:storeItemID="{00000000-0000-0000-0000-000000000000}"/>"#;
+    let two = format!(
+        "<w:sdt><w:sdtPr>{binding}</w:sdtPr><w:sdtPr><w:picture/></w:sdtPr><w:sdtContent><w:p/></w:sdtContent></w:sdt>"
+    );
+    assert_refused_only(&body(&two), Rejection::ControlBlocks);
+    let branch = format!(
+        r#"<w:sdt><w:sdtPr><w:picture/></w:sdtPr><mc:AlternateContent><mc:Choice Requires="w14"><w:sdtPr>{binding}</w:sdtPr></mc:Choice><mc:Fallback/></mc:AlternateContent><w:sdtContent><w:p/></w:sdtContent></w:sdt>"#
+    );
+    assert_refused_only(&body(&branch), Rejection::ControlBlocks);
+    // One block in each branch: the check does not guess which one Word takes.
+    let alternatives = r#"<w:sdt><mc:AlternateContent><mc:Choice Requires="w14"><w:sdtPr><w:text/></w:sdtPr></mc:Choice><mc:Fallback><w:sdtPr><w:text/></w:sdtPr></mc:Fallback></mc:AlternateContent><w:sdtContent><w:p/></w:sdtContent></w:sdt>"#;
+    assert_refused_only(&body(alternatives), Rejection::ControlBlocks);
+    // One block each, also for controls nested in one another's content, and a block in a branch alone.
+    let nested = r#"<w:sdt><w:sdtPr><w:alias w:val="a"/></w:sdtPr><w:sdtContent><w:p><w:sdt><w:sdtPr><w:text/></w:sdtPr><w:sdtContent><w:r><w:t>x</w:t></w:r></w:sdtContent></w:sdt></w:p></w:sdtContent></w:sdt>"#;
+    assert_accepted(&body(nested));
+    let alone = r#"<w:sdt><mc:AlternateContent><mc:Choice Requires="w14"><w:sdtPr><w:text/></w:sdtPr></mc:Choice></mc:AlternateContent><w:sdtContent><w:p/></w:sdtContent></w:sdt>"#;
+    assert_accepted(&body(alone));
+}
+
+#[test]
 fn content_that_word_fills_in_from_custom_xml_data() {
     // Word 2013's data binding fills a rich text content control with a whole document kept, escaped, in a custom XML part.
     let rich = r#"<w:sdt><w:sdtPr><w15:dataBinding xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" w:xpath="/root[1]/content[1]" w:storeItemID="{00000000-0000-0000-0000-000000000000}"/><w:richText/></w:sdtPr><w:sdtContent><w:p/></w:sdtContent></w:sdt>"#;

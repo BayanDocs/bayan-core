@@ -313,23 +313,24 @@ fn kind(reason: Rejection) -> usize {
         Rejection::AltChunk => 26,
         Rejection::DataBinding => 27,
         Rejection::BoundContent => 28,
-        Rejection::EmbeddedFonts => 29,
-        Rejection::DigitalSignature => 30,
-        Rejection::SvgPicture => 31,
-        Rejection::Metafile => 32,
-        Rejection::WebExtension => 33,
-        Rejection::PrinterSettings => 34,
-        Rejection::MailMerge => 35,
-        Rejection::SubdocumentOrFrame => 36,
-        Rejection::AttachedTemplate => 37,
-        Rejection::SchemaLibrary => 38,
-        Rejection::OnlineVideo => 39,
-        Rejection::OutsideLink => 40,
-        Rejection::ActiveField(_) => 41,
-        Rejection::UnknownField => 42,
-        Rejection::ComputedFieldType => 43,
-        Rejection::SplitField => 44,
-        Rejection::UnreadableField => 45,
+        Rejection::ControlBlocks => 29,
+        Rejection::EmbeddedFonts => 30,
+        Rejection::DigitalSignature => 31,
+        Rejection::SvgPicture => 32,
+        Rejection::Metafile => 33,
+        Rejection::WebExtension => 34,
+        Rejection::PrinterSettings => 35,
+        Rejection::MailMerge => 36,
+        Rejection::SubdocumentOrFrame => 37,
+        Rejection::AttachedTemplate => 38,
+        Rejection::SchemaLibrary => 39,
+        Rejection::OnlineVideo => 40,
+        Rejection::OutsideLink => 41,
+        Rejection::ActiveField(_) => 42,
+        Rejection::UnknownField => 43,
+        Rejection::ComputedFieldType => 44,
+        Rejection::SplitField => 45,
+        Rejection::UnreadableField => 46,
     }
 }
 
@@ -339,8 +340,8 @@ fn every_reason_is_listed_with_a_fixed_and_distinct_message() {
     // In the order of the report, each once.
     assert!(all.windows(2).all(|pair| pair[0] < pair[1]));
     let kinds: BTreeSet<usize> = all.iter().map(|reason| kind(*reason)).collect();
-    assert_eq!(kinds, (0..=45).collect());
-    assert_eq!(all.len(), 45 + ACTIVE.len());
+    assert_eq!(kinds, (0..=46).collect());
+    assert_eq!(all.len(), 46 + ACTIVE.len());
     let messages: BTreeSet<String> = all.iter().map(|reason| reason.message()).collect();
     assert_eq!(messages.len(), all.len());
     for message in &messages {

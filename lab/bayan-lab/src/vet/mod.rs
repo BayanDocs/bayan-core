@@ -97,6 +97,8 @@ pub enum Rejection {
     DataBinding,
     /// A content control of a kind that Word fills in, when it opens the document, from custom XML data with more than plain text, such as a picture control, whose picture the data gives where no rule sees it.
     BoundContent,
+    /// A content control with more than one block of properties, also through branches of Markup Compatibility: the specification does not say how a consumer reads two.
+    ControlBlocks,
     /// Embedded fonts, or the setting that makes Word embed fonts.
     EmbeddedFonts,
     /// A digital signature or a signature line.
@@ -167,6 +169,7 @@ impl Rejection {
             Self::AltChunk,
             Self::DataBinding,
             Self::BoundContent,
+            Self::ControlBlocks,
             Self::EmbeddedFonts,
             Self::DigitalSignature,
             Self::SvgPicture,
@@ -265,6 +268,9 @@ impl Rejection {
             }
             Self::BoundContent => {
                 "a content control of a kind that Word fills in from custom XML data with more than plain text when it opens the document, such as a picture control"
+            }
+            Self::ControlBlocks => {
+                "a content control with more than one block of properties, which the specification does not say how to read"
             }
             Self::EmbeddedFonts => {
                 "embedded fonts, or the setting that makes Word embed fonts when it saves"

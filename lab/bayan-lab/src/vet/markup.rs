@@ -190,12 +190,14 @@ pub const PARAGRAPH_CONTENT: [&str; 11] = [
     "smartTag",
 ];
 
-/// Where an open element stands, for the rules that need an element's context: whether a run is part of a paragraph's content.
+/// Where an open element stands, for the rules that need an element's context: whether a run is part of a paragraph's content, and which content control a block of properties belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
     /// A paragraph (`w:p`).
     Paragraph,
-    /// An element that holds a paragraph's content ([`PARAGRAPH_CONTENT`], and content controls).
+    /// A content control (`w:sdt`), which also holds a paragraph's content.
+    Control,
+    /// An element that holds a paragraph's content ([`PARAGRAPH_CONTENT`]).
     Content,
     /// A branch of Markup Compatibility (`mc:AlternateContent`, `mc:Choice`, `mc:Fallback`), which Word removes before it reads the markup.
     Branch,
@@ -207,7 +209,7 @@ enum Place {
 fn place(ns: Option<Ns>, local: &str) -> Place {
     match (ns, local) {
         (Some(Ns::W), "p") => Place::Paragraph,
-        (Some(Ns::W), "sdt") => Place::Content,
+        (Some(Ns::W), "sdt") => Place::Control,
         (Some(Ns::W), local) if PARAGRAPH_CONTENT.binary_search(&local).is_ok() => Place::Content,
         (Some(Ns::Mc), "AlternateContent" | "Choice" | "Fallback") => Place::Branch,
         _ => Place::Other,
@@ -265,6 +267,8 @@ pub struct Markup<'r> {
     controls: Vec<Control>,
     /// Where each open element stands, outermost first, alongside [`Markup::frames`].
     places: Vec<Place>,
+    /// For each open content control (`w:sdt`), innermost last, how many blocks of properties it has had.
+    blocks: Vec<u8>,
 }
 
 impl<'r> Markup<'r> {
@@ -280,6 +284,7 @@ impl<'r> Markup<'r> {
             spellings: [0; SPELLINGS.len()],
             controls: Vec::new(),
             places: Vec::new(),
+            blocks: Vec::new(),
         }
     }
 
@@ -311,6 +316,23 @@ impl<'r> Markup<'r> {
             | (Some(Ns::W15), "color" | "appearance")
             | (Some(Ns::W16), "storeItemChecksum") => {}
             _ => control.more = true,
+        }
+    }
+
+    /// A block of properties (`w:sdtPr`) starts: one of a content control (its parent, or through branches of Markup Compatibility, which Word removes first) that already has one is refused, because a content control has one block of properties (ECMA-376 Part 1 §17.5.2) and the specification does not say how a consumer reads two, so that a binding in one block and the kind of control in another cannot escape [`Markup::judge`].
+    fn properties_block(&mut self) {
+        let owner = self
+            .places
+            .iter()
+            .rev()
+            .find(|place| **place != Place::Branch);
+        if owner == Some(&Place::Control)
+            && let Some(blocks) = self.blocks.last_mut()
+        {
+            *blocks = blocks.saturating_add(1);
+            if *blocks > 1 {
+                self.refuse(Rejection::ControlBlocks);
+            }
         }
     }
 
@@ -444,7 +466,7 @@ impl<'r> Markup<'r> {
         self.places
             .iter()
             .rev()
-            .find(|place| !matches!(place, Place::Content | Place::Branch))
+            .find(|place| !matches!(place, Place::Control | Place::Content | Place::Branch))
             == Some(&Place::Paragraph)
     }
 
@@ -562,6 +584,7 @@ impl Handler for Markup<'_> {
         let depth = self.frames.len();
         self.control_property(depth, ns, name.local);
         if ns == Some(Ns::W) && name.local == "sdtPr" {
+            self.properties_block();
             self.controls.push(Control {
                 depth,
                 bound: false,
@@ -581,7 +604,11 @@ impl Handler for Markup<'_> {
             self.quiet += 1;
         }
         self.frames.push(frame);
-        self.places.push(place(ns, name.local));
+        let place = place(ns, name.local);
+        if place == Place::Control {
+            self.blocks.push(0);
+        }
+        self.places.push(place);
     }
 
     fn end(&mut self, _name: Name<'_>) {
@@ -593,7 +620,9 @@ impl Handler for Markup<'_> {
             Some(Frame::Simple) => self.fields.end_simple(self.reasons),
             Some(Frame::Plain | Frame::Run | Frame::StrayRun | Frame::Instruction(_)) | None => {}
         }
-        self.places.pop();
+        if self.places.pop() == Some(Place::Control) {
+            self.blocks.pop();
+        }
         let depth = self.frames.len();
         if let Some(control) = self.controls.pop_if(|control| control.depth == depth) {
             self.judge(control);
