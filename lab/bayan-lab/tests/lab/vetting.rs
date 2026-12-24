@@ -1069,6 +1069,32 @@ fn a_field_type_is_written_with_instruction_text_only() {
 }
 
 #[test]
+fn instruction_text_counts_only_where_word_reads_it() {
+    // The security review of bayan-core#66: instruction text that Word does not read as such would set the type the check reads (DATE) in front of the one that Word reads (DDEAUTO).
+    for misplaced in [
+        // Deleted instruction text outside a deletion.
+        r#"<w:r><w:delInstrText xml:space="preserve">DATE </w:delInstrText></w:r>"#,
+        // Instruction text inside run properties.
+        r#"<w:r><w:rPr><w:instrText xml:space="preserve">DATE </w:instrText></w:rPr></w:r>"#,
+        // Instruction text outside a run.
+        r#"<w:instrText xml:space="preserve">DATE </w:instrText>"#,
+        r#"<w:hyperlink w:anchor="x"><w:instrText xml:space="preserve">DATE </w:instrText></w:hyperlink>"#,
+    ] {
+        let field = field_around(&format!("{misplaced}{}", instruction("DDEAUTO x y")));
+        assert_refused(&body(&field), Rejection::UnreadableField);
+    }
+    // Instruction text inside a deletion, which Word writes as deleted instruction text.
+    let deleted = field_around(
+        r#"<w:del w:id="1" w:author="A"><w:r><w:instrText>PAGE</w:instrText></w:r></w:del>"#,
+    );
+    assert_refused(&body(&deleted), Rejection::UnreadableField);
+    // Where Word writes them, both are read.
+    let deleted = r#"<w:p><w:del w:id="1" w:author="A"><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:delInstrText>PAGE</w:delInstrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:del></w:p>"#;
+    assert_accepted(&body(deleted));
+    assert_accepted(&body(&field_around(&instruction("PAGE"))));
+}
+
+#[test]
 fn content_that_word_fills_in_from_custom_xml_data() {
     // Word 2013's data binding fills a rich text content control with a whole document kept, escaped, in a custom XML part.
     let rich = r#"<w:sdt><w:sdtPr><w15:dataBinding xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" w:xpath="/root[1]/content[1]" w:storeItemID="{00000000-0000-0000-0000-000000000000}"/><w:richText/></w:sdtPr><w:sdtContent><w:p/></w:sdtContent></w:sdt>"#;

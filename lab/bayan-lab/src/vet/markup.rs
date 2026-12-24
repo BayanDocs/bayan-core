@@ -18,7 +18,7 @@
 //!
 //! and the attributes that link to an address outside the document without a relationship: `href` and `src` on VML elements and `o:href` and `o:althref`, and a non-empty `action` on DrawingML's hyperlinks (`a:hlinkClick`, `a:hlinkHover`, `a:hlinkMouseOver`).
 //!
-//! For the fields ([`super::fields`]), every element is a barrier except those through which a field may run because Word reads their content in place, in the same story: the part roots, the body, paragraphs, runs, tracked changes, hyperlinks, smart tags, custom XML markup and bidirectional embeddings ([`THROUGH`]). Elements inside instruction text are refused, and so is every element but those of [`IN_TYPE`] where a field's type is still being read.
+//! For the fields ([`super::fields`]), every element is a barrier except those through which a field may run because Word reads their content in place, in the same story: the part roots, the body, paragraphs, runs, tracked changes, hyperlinks, smart tags, custom XML markup and bidirectional embeddings ([`THROUGH`]). Instruction text counts only where Word reads it, as a run's content, `w:instrText` outside deletions and `w:delInstrText` inside one; anywhere else it is refused. Elements inside instruction text are refused, and so is every element but those of [`IN_TYPE`] where a field's type is still being read.
 //!
 //! [MS-DOCX]: https://learn.microsoft.com/en-us/openspecs/office_standards/ms-docx/
 //! [MS-OI29500]: https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/
@@ -93,6 +93,8 @@ pub const IN_TYPE: [&str; 21] = [
 enum Frame {
     /// An element through which fields run ([`THROUGH`]).
     Plain,
+    /// A run (`w:r`), the only element whose instruction text Word reads.
+    Run,
     /// An element that holds no characters (`w:rPr`, `w:fldChar`): its content is not checked against [`IN_TYPE`].
     Quiet,
     /// A tracked insertion or a move's destination (`w:ins`, `w:moveTo`).
@@ -248,7 +250,17 @@ impl<'r> Markup<'r> {
                     .begin_simple(visibility, &instruction, self.reasons);
                 Frame::Simple
             }
-            "instrText" | "delInstrText" => Frame::Instruction(self.visibility()),
+            "instrText" | "delInstrText" => {
+                // Word reads instruction text only as a run's content: `w:instrText` outside deletions and `w:delInstrText` inside one (ECMA-376 Part 1 §17.16.23 and §17.16.13). Anywhere else, such as in run properties, it would be text that the check reads and Word does not, or the reverse.
+                let in_run = self.frames.last() == Some(&Frame::Run);
+                if in_run && (local == "delInstrText") == (self.deleted > 0) {
+                    Frame::Instruction(self.visibility())
+                } else {
+                    self.refuse(Rejection::UnreadableField);
+                    Frame::Quiet
+                }
+            }
+            "r" => Frame::Run,
             "rPr" => Frame::Quiet,
             _ if THROUGH.binary_search(&local).is_ok() => Frame::Plain,
             _ => {
@@ -313,7 +325,7 @@ impl Handler for Markup<'_> {
             Some(Frame::Quiet) => self.quiet = self.quiet.saturating_sub(1),
             Some(Frame::Barrier) => self.fields.close_barrier(self.reasons),
             Some(Frame::Simple) => self.fields.end_simple(self.reasons),
-            Some(Frame::Plain | Frame::Instruction(_)) | None => {}
+            Some(Frame::Plain | Frame::Run | Frame::Instruction(_)) | None => {}
         }
     }
 
