@@ -1329,6 +1329,7 @@ mod tests {
                 "artifacts.yml miri",
                 "codeql.yml rust-analysis",
                 "fidelity.yml report",
+                "fidelity.yml vet",
                 "fuzz.yml fuzz",
                 "text-pipeline.yml native",
                 "text-pipeline.yml wasm",
