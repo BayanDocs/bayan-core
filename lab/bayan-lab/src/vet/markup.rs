@@ -269,6 +269,10 @@ pub struct Markup<'r> {
     places: Vec<Place>,
     /// For each open content control (`w:sdt`), innermost last, how many blocks of properties it has had.
     blocks: Vec<u8>,
+    /// For each open tracked change (`w:ins`, `w:del`, `w:moveTo`, `w:moveFrom`), innermost last, whether it stands outside a paragraph's content.
+    changes: Vec<bool>,
+    /// How many of the open tracked changes stand outside a paragraph's content ([`Markup::changes`]).
+    misplaced: usize,
 }
 
 impl<'r> Markup<'r> {
@@ -285,6 +289,8 @@ impl<'r> Markup<'r> {
             controls: Vec::new(),
             places: Vec::new(),
             blocks: Vec::new(),
+            changes: Vec::new(),
+            misplaced: 0,
         }
     }
 
@@ -464,23 +470,43 @@ impl<'r> Markup<'r> {
             .is_some_and(|frame| *frame != Frame::Barrier)
     }
 
-    /// Whether a run here is part of a paragraph's content: between it and the nearest paragraph stand only elements that hold a paragraph's content and branches of Markup Compatibility.
+    /// Whether a run here is part of a paragraph's content: between it and the nearest paragraph stand only elements that hold a paragraph's content and branches of Markup Compatibility, and no tracked change that itself stands outside a paragraph's content encloses it, such as a deletion directly in the body around a paragraph or a table, which Word may not read as a deletion while the check would.
     fn in_paragraph(&self) -> bool {
-        self.places
-            .iter()
-            .rev()
-            .find(|place| !matches!(place, Place::Control | Place::Content | Place::Branch))
-            == Some(&Place::Paragraph)
+        self.misplaced == 0
+            && self
+                .places
+                .iter()
+                .rev()
+                .find(|place| !matches!(place, Place::Control | Place::Content | Place::Branch))
+                == Some(&Place::Paragraph)
+    }
+
+    /// A tracked change starts: one that is not part of a paragraph's content is misplaced ([`Markup::in_paragraph`]). The empty markers of changes in run, paragraph and table properties are misplaced too, which does not matter, because they hold no runs.
+    fn tracked_change(&mut self) {
+        let misplaced = !self.in_paragraph();
+        self.changes.push(misplaced);
+        if misplaced {
+            self.misplaced = self.misplaced.saturating_add(1);
+        }
+    }
+
+    /// A tracked change has ended.
+    fn end_change(&mut self) {
+        if self.changes.pop() == Some(true) {
+            self.misplaced = self.misplaced.saturating_sub(1);
+        }
     }
 
     /// A WordprocessingML element: how it changes the way fields are followed.
     fn field_element(&mut self, start: &Start<'_, '_>, local: &str) -> Frame {
         match local {
             "ins" | "moveTo" => {
+                self.tracked_change();
                 self.inserted += 1;
                 Frame::Inserted
             }
             "del" | "moveFrom" => {
+                self.tracked_change();
                 self.deleted += 1;
                 Frame::Deleted
             }
@@ -616,8 +642,14 @@ impl Handler for Markup<'_> {
 
     fn end(&mut self, _name: Name<'_>) {
         match self.frames.pop() {
-            Some(Frame::Inserted) => self.inserted = self.inserted.saturating_sub(1),
-            Some(Frame::Deleted) => self.deleted = self.deleted.saturating_sub(1),
+            Some(Frame::Inserted) => {
+                self.inserted = self.inserted.saturating_sub(1);
+                self.end_change();
+            }
+            Some(Frame::Deleted) => {
+                self.deleted = self.deleted.saturating_sub(1);
+                self.end_change();
+            }
             Some(Frame::Quiet) => self.quiet = self.quiet.saturating_sub(1),
             Some(Frame::Barrier) => self.fields.close_barrier(self.reasons),
             Some(Frame::Simple) => self.fields.end_simple(self.reasons),

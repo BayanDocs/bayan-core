@@ -1227,6 +1227,34 @@ fn field_markup_counts_only_in_a_paragraphs_runs() {
 }
 
 #[test]
+fn a_tracked_change_counts_only_in_a_paragraphs_content() {
+    // Found in the look through the check after the review of bayan-core#66 at 0e53cd5: a deletion directly in the body, around a paragraph, made the check read every run in it as deleted. With PRINT inserted and DATE deleted inside it, the check read DATE (accepted) and PRINTDATE (accepted) and accepted the package, while a Word that does not take the misplaced deletion for one reads PRINT, which sends commands to the printer.
+    let begin = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r>"#;
+    let end = r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+    let paragraph = format!(
+        r#"<w:p>{begin}<w:ins w:id="1" w:author="A"><w:r><w:delInstrText>PRINT</w:delInstrText></w:r></w:ins><w:del w:id="2" w:author="A"><w:r><w:delInstrText>DATE</w:delInstrText></w:r></w:del><w:r><w:delInstrText xml:space="preserve"> x</w:delInstrText></w:r>{end}</w:p>"#
+    );
+    for change in ["del", "ins", "moveFrom", "moveTo"] {
+        let around = format!(r#"<w:{change} w:id="9" w:author="X">{paragraph}</w:{change}>"#);
+        assert_refused(&body(&around), Rejection::UnreadableField);
+    }
+    // A table in such a deletion, and a field in the cell's paragraph.
+    let table = format!(
+        r#"<w:del w:id="9" w:author="X"><w:tbl><w:tr><w:tc><w:p>{begin}<w:r><w:delInstrText>PAGE</w:delInstrText></w:r>{end}</w:p></w:tc></w:tr></w:tbl></w:del>"#
+    );
+    assert_refused(&body(&table), Rejection::UnreadableField);
+    // Tracked changes in a paragraph's content are read as before, also around a text box with a field of its own, and the empty markers of changes in properties do not matter.
+    let inside = format!(
+        r#"<w:p><w:pPr><w:rPr><w:ins w:id="3" w:author="A"/></w:rPr></w:pPr>{begin}<w:r><w:instrText>PAGE</w:instrText></w:r><w:ins w:id="1" w:author="A"><w:r><w:instrText xml:space="preserve"> \* MERGEFORMAT</w:instrText></w:r></w:ins><w:del w:id="2" w:author="A"><w:r><w:delInstrText xml:space="preserve"> \* ARABIC</w:delInstrText></w:r></w:del>{end}</w:p>"#
+    );
+    assert_accepted(&body(&inside));
+    let text_box = format!(
+        r#"<w:p><w:ins w:id="1" w:author="A"><w:r><w:pict><v:shape><v:textbox><w:txbxContent><w:p>{begin}<w:r><w:instrText>PAGE</w:instrText></w:r>{end}</w:p></w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:ins></w:p>"#
+    );
+    assert_accepted(&body(&text_box));
+}
+
+#[test]
 fn field_characters_count_only_where_word_reads_them() {
     // The review of bayan-core#66: field characters count only where Word reads them, as instruction text does. Misplaced, one could end a field, for the check, before the type that Word reads (DDEAUTO); the earlier check refused these only as fields of no known type.
     for misplaced in [
