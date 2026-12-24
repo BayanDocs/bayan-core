@@ -300,30 +300,31 @@ fn kind(reason: Rejection) -> usize {
         Rejection::ExternalRelationship => 18,
         Rejection::UnresolvableTarget => 19,
         Rejection::UnreadTarget => 20,
-        Rejection::MixedSpellings => 21,
-        Rejection::Macros => 22,
-        Rejection::EmbeddedObject => 23,
-        Rejection::ActiveX => 24,
-        Rejection::AltChunk => 25,
-        Rejection::DataBinding => 26,
-        Rejection::BoundContent => 27,
-        Rejection::EmbeddedFonts => 28,
-        Rejection::DigitalSignature => 29,
-        Rejection::SvgPicture => 30,
-        Rejection::Metafile => 31,
-        Rejection::WebExtension => 32,
-        Rejection::PrinterSettings => 33,
-        Rejection::MailMerge => 34,
-        Rejection::SubdocumentOrFrame => 35,
-        Rejection::AttachedTemplate => 36,
-        Rejection::SchemaLibrary => 37,
-        Rejection::OnlineVideo => 38,
-        Rejection::OutsideLink => 39,
-        Rejection::ActiveField(_) => 40,
-        Rejection::UnknownField => 41,
-        Rejection::ComputedFieldType => 42,
-        Rejection::SplitField => 43,
-        Rejection::UnreadableField => 44,
+        Rejection::PictureTarget => 21,
+        Rejection::MixedSpellings => 22,
+        Rejection::Macros => 23,
+        Rejection::EmbeddedObject => 24,
+        Rejection::ActiveX => 25,
+        Rejection::AltChunk => 26,
+        Rejection::DataBinding => 27,
+        Rejection::BoundContent => 28,
+        Rejection::EmbeddedFonts => 29,
+        Rejection::DigitalSignature => 30,
+        Rejection::SvgPicture => 31,
+        Rejection::Metafile => 32,
+        Rejection::WebExtension => 33,
+        Rejection::PrinterSettings => 34,
+        Rejection::MailMerge => 35,
+        Rejection::SubdocumentOrFrame => 36,
+        Rejection::AttachedTemplate => 37,
+        Rejection::SchemaLibrary => 38,
+        Rejection::OnlineVideo => 39,
+        Rejection::OutsideLink => 40,
+        Rejection::ActiveField(_) => 41,
+        Rejection::UnknownField => 42,
+        Rejection::ComputedFieldType => 43,
+        Rejection::SplitField => 44,
+        Rejection::UnreadableField => 45,
     }
 }
 
@@ -333,8 +334,8 @@ fn every_reason_is_listed_with_a_fixed_and_distinct_message() {
     // In the order of the report, each once.
     assert!(all.windows(2).all(|pair| pair[0] < pair[1]));
     let kinds: BTreeSet<usize> = all.iter().map(|reason| kind(*reason)).collect();
-    assert_eq!(kinds, (0..=44).collect());
-    assert_eq!(all.len(), 44 + ACTIVE.len());
+    assert_eq!(kinds, (0..=45).collect());
+    assert_eq!(all.len(), 45 + ACTIVE.len());
     let messages: BTreeSet<String> = all.iter().map(|reason| reason.message()).collect();
     assert_eq!(messages.len(), all.len());
     for message in &messages {

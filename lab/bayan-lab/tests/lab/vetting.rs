@@ -1406,7 +1406,7 @@ fn a_part_is_judged_by_what_word_reads_not_by_its_label() {
     );
     // Declared as a header, it is read, and its field is refused.
     assert_refused(&with_header(HEADER_TYPE), Rejection::ActiveField("DDEAUTO"));
-    // A picture part whose bytes are no picture the check accepts, whatever relationship leads to it, or none.
+    // A picture part whose bytes do not begin like its declared format, whatever relationship leads to it, or none: XML, SVG markup, nothing, a ZIP archive.
     let picture = |bytes: &[u8]| {
         Docx::new("<w:p/>")
             .typed_part(
@@ -1423,14 +1423,50 @@ fn a_part_is_judged_by_what_word_reads_not_by_its_label() {
         b"\xef\xbb\xbf<?xml version=\"1.0\"?><x/>",
         b"",
         b"PK\x03\x04",
+        b"<svg xmlns=\"http://www.w3.org/2000/svg\"><image href=\"http://example.invalid/x.png\"/></svg>",
     ] {
         assert_refused_only(&picture(bytes), Rejection::NotAPicture);
     }
     let loose = Docx::new("<w:p/>").loose_part("word/media/loose.png", "image/png", b"<x/>");
     assert_refused_only(&loose.bytes(), Rejection::NotAPicture);
-    // A genuine picture under another picture's content type is still a picture.
-    assert_accepted(&picture(JPEG));
+    // A picture must begin like the format that its content type declares (the review of bayan-core#66): a JPEG declared as a PNG is refused too.
+    assert_refused_only(&picture(JPEG), Rejection::NotAPicture);
     assert_accepted(&picture(PNG));
+    // A picture relationship must lead to a picture (the review of bayan-core#66): not to a part that the check reads as XML, such as SVG markup in an `application/xml` part, whatever the kind of picture relationship.
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg"><image href="http://example.invalid/x.png"/></svg>"#;
+    for (source, rel_type) in [
+        ("word/document.xml", rel::of("image")),
+        (
+            "word/document.xml",
+            "http://schemas.microsoft.com/office/2007/relationships/hdphoto".to_owned(),
+        ),
+        (
+            "",
+            "http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail"
+                .to_owned(),
+        ),
+        (
+            "word/document.xml",
+            "http://purl.oclc.org/ooxml/officeDocument/relationships/image".to_owned(),
+        ),
+    ] {
+        let to_xml = Docx::new("<w:p/>").typed_part(
+            source,
+            "word/media/image1.svg",
+            &rel_type,
+            "application/xml",
+            svg,
+        );
+        assert_refused_only(&to_xml.bytes(), Rejection::PictureTarget);
+    }
+    let to_header = Docx::new("<w:p/>").typed_part(
+        "word/document.xml",
+        "word/header1.xml",
+        &rel::of("image"),
+        HEADER_TYPE,
+        format!(r#"<w:hdr {STORY}><w:p/></w:hdr>"#).as_bytes(),
+    );
+    assert_refused_only(&to_header.bytes(), Rejection::PictureTarget);
     // A relationship of a kind that Word reads as XML must lead to a part that the check reads: not to a picture, nor to a part that is not there.
     let data_to_picture = Docx::new("<w:p/>").typed_part(
         "word/document.xml",
@@ -1471,15 +1507,10 @@ fn a_part_is_judged_by_what_word_reads_not_by_its_label() {
 
 #[test]
 fn parts_of_kinds_the_check_does_not_accept() {
+    // Parts that no relationship leads to, so that only their kind is judged.
     let part = |content_type: &str| {
         Docx::new("<w:p/>")
-            .typed_part(
-                "word/document.xml",
-                "word/media/item.bin",
-                &rel::of("image"),
-                content_type,
-                PNG,
-            )
+            .loose_part("word/media/item.bin", content_type, PNG)
             .bytes()
     };
     assert_refused_only(&part("image/svg+xml"), Rejection::SvgPicture);
@@ -1490,6 +1521,25 @@ fn parts_of_kinds_the_check_does_not_accept() {
     assert_refused_only(&part("model/gltf-binary"), Rejection::UnacceptedPart);
     assert_accepted(&part("image/png"));
     assert_accepted(&part("IMAGE/PNG"));
+    // An image relationship to such a part leads to no picture either.
+    let related = |content_type: &str| {
+        Docx::new("<w:p/>")
+            .typed_part(
+                "word/document.xml",
+                "word/media/item.bin",
+                &rel::of("image"),
+                content_type,
+                PNG,
+            )
+            .bytes()
+    };
+    assert_eq!(
+        reasons(&related("application/x-unknown")),
+        BTreeSet::from([Rejection::UnacceptedPart, Rejection::PictureTarget])
+    );
+    assert_refused_only(&related("image/x-unknown"), Rejection::UnacceptedPart);
+    assert_refused_only(&related("image/svg+xml"), Rejection::SvgPicture);
+    assert_accepted(&related("image/png"));
 }
 
 /// The first bytes of an EMF picture: the header record, with " EMF" at offset 40.

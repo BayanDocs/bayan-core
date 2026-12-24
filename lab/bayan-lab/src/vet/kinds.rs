@@ -2,7 +2,7 @@
 //!
 //! A content type is compared without regard to the case of ASCII letters, as ECMA-376 Part 2 §10.1.2.2 compares media types, and must match an entry exactly otherwise (a parameter such as `; charset=…` makes it unknown). A relationship type is compared exactly, as Part 2 §6.5.3 says: "the two URIs are treated as strings and considered identical if and only if the strings have the same sequence of characters". Whatever is not listed is refused, with the reason of its known kind where it has one ("a part of a kind that the check does not know to be inert" otherwise).
 //!
-//! The lists hold what a `.docx` document is made of: the WordprocessingML parts of ECMA-376 Part 1 §11 and §15 and of Word's own extensions ([MS-DOCX]), in their Transitional and Strict spellings; DrawingML charts, SmartArt and their Microsoft extensions; themes; custom XML data; the document properties; and pictures in the raster formats that Word writes. SVG pictures and metafiles (EMF and WMF) are refused: SVG can refer to resources outside the document, metafile records can name files outside it, and the check does not read pictures.
+//! The lists hold what a `.docx` document is made of: the WordprocessingML parts of ECMA-376 Part 1 §11 and §15 and of Word's own extensions ([MS-DOCX]), in their Transitional and Strict spellings; DrawingML charts, SmartArt and their Microsoft extensions; themes; custom XML data; the document properties; and pictures in the raster formats that Word writes, each of which must begin with its format's signature. SVG pictures and metafiles (EMF and WMF) are refused: SVG can refer to resources outside the document, metafile records can name files outside it, and the check does not read pictures.
 
 use super::Rejection;
 
@@ -15,8 +15,8 @@ pub const RELATIONSHIPS_CONTENT_TYPE: &str =
 pub enum PartKind {
     /// An inert XML part, which the check reads with bayan-xml.
     Xml,
-    /// An inert picture, which the check does not decode.
-    Picture,
+    /// An inert picture, which the check does not decode, with the signatures with which a picture of its format begins.
+    Picture(&'static [&'static [u8]]),
     /// A part the check refuses, for this reason.
     Refused(Rejection),
     /// A content type the check does not know.
@@ -28,9 +28,20 @@ impl PartKind {
     #[must_use]
     pub const fn reason(self) -> Option<Rejection> {
         match self {
-            Self::Xml | Self::Picture => None,
+            Self::Xml | Self::Picture(_) => None,
             Self::Refused(reason) => Some(reason),
             Self::Unknown => Some(Rejection::UnacceptedPart),
+        }
+    }
+
+    /// Whether `bytes` begin like a part of this kind that the check does not read: like a picture of its format, with one of the format's signatures. None of the signatures can begin an XML document, which starts with `<`, white space or a byte order mark, so no reader can take such a part for XML, and a picture of one format under another's content type, or a metafile under any, is refused too.
+    #[must_use]
+    pub fn begins(self, bytes: &[u8]) -> bool {
+        match self {
+            Self::Picture(signatures) => signatures
+                .iter()
+                .any(|signature| bytes.starts_with(signature)),
+            Self::Xml | Self::Refused(_) | Self::Unknown => false,
         }
     }
 
@@ -80,14 +91,15 @@ const XML: [&str; 34] = [
     "application/xml",
 ];
 
-/// The pictures the check accepts, by content type, in lower case and sorted: the raster formats that Word writes. The check does not decode them; a flaw in Word's decoders is residual risk 1 of ADR-0031. Metafiles (EMF and WMF) are refused: their records can name files outside the document, such as colour profiles that Windows' graphics layer may open, and the check does not read them.
-const PICTURES: [&str; 6] = [
-    "image/bmp",
-    "image/gif",
-    "image/jpeg",
-    "image/png",
-    "image/tiff",
-    "image/vnd.ms-photo",
+/// The pictures the check accepts, by content type, in lower case and sorted, with the signatures with which a picture of the format begins: the raster formats that Word writes. The check does not decode them; a flaw in Word's decoders is residual risk 1 of ADR-0031. Metafiles (EMF and WMF) are refused: their records can name files outside the document, such as colour profiles that Windows' graphics layer may open, and the check does not read them.
+const PICTURES: [(&str, &[&[u8]]); 6] = [
+    ("image/bmp", &[b"BM"]),
+    ("image/gif", &[b"GIF87a", b"GIF89a"]),
+    ("image/jpeg", &[b"\xFF\xD8\xFF"]),
+    ("image/png", &[b"\x89PNG\r\n\x1a\n"]),
+    ("image/tiff", &[b"II*\x00", b"MM\x00*"]),
+    // JPEG XR (HD Photo, ITU-T T.832 Annex A): "II", 0xBC and the version.
+    ("image/vnd.ms-photo", &[b"II\xBC\x00", b"II\xBC\x01"]),
 ];
 
 /// Content types the check refuses for a known reason, in lower case and sorted.
@@ -207,8 +219,12 @@ const REFUSED_PARTS: [(&str, Rejection); 45] = [
 pub fn part(content_type: &str) -> PartKind {
     if XML.binary_search(&content_type).is_ok() {
         PartKind::Xml
-    } else if PICTURES.binary_search(&content_type).is_ok() {
-        PartKind::Picture
+    } else if let Ok(index) = PICTURES.binary_search_by(|(known, _)| known.cmp(&content_type)) {
+        PICTURES
+            .get(index)
+            .map_or(PartKind::Unknown, |&(_, signatures)| {
+                PartKind::Picture(signatures)
+            })
     } else if let Ok(index) = REFUSED_PARTS.binary_search_by(|(known, _)| known.cmp(&content_type))
     {
         REFUSED_PARTS
@@ -217,26 +233,6 @@ pub fn part(content_type: &str) -> PartKind {
     } else {
         PartKind::Unknown
     }
-}
-
-/// Whether `bytes` begin with the signature of a picture format that the check accepts: PNG, JPEG, GIF, BMP, TIFF or JPEG XR. None of them can begin an XML document, which starts with `<`, white space or a byte order mark, so no reader can take such a part for XML. A metafile (EMF or WMF) is not one of them, whatever content type the package gives it.
-#[must_use]
-pub fn is_accepted_picture(bytes: &[u8]) -> bool {
-    const SIGNATURES: [&[u8]; 9] = [
-        b"\x89PNG\r\n\x1a\n",
-        b"\xFF\xD8\xFF",
-        b"GIF87a",
-        b"GIF89a",
-        b"BM",
-        b"II*\x00",
-        b"MM\x00*",
-        // JPEG XR (HD Photo, ITU-T T.832 Annex A): "II", 0xBC and the version.
-        b"II\xBC\x00",
-        b"II\xBC\x01",
-    ];
-    SIGNATURES
-        .iter()
-        .any(|signature| bytes.starts_with(signature))
 }
 
 /// What the check does with a relationship, by its type.
@@ -464,7 +460,7 @@ mod tests {
     #[test]
     fn the_lists_are_sorted_and_unique() {
         assert!(XML.windows(2).all(|pair| pair[0] < pair[1]));
-        assert!(PICTURES.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(PICTURES.windows(2).all(|pair| pair[0].0 < pair[1].0));
         assert!(REFUSED_PARTS.windows(2).all(|pair| pair[0].0 < pair[1].0));
         assert!(ACCEPTED_OFFICE.windows(2).all(|pair| pair[0] < pair[1]));
         assert!(ACCEPTED_FULL.windows(2).all(|pair| pair[0] < pair[1]));
@@ -478,12 +474,11 @@ mod tests {
                 "{picture}"
             );
         }
-        for list in [&XML[..], &PICTURES[..]] {
-            assert!(
-                list.iter()
-                    .all(|entry| entry.to_ascii_lowercase() == *entry)
-            );
-        }
+        assert!(
+            XML.iter()
+                .chain(PICTURES.iter().map(|(entry, _)| entry))
+                .all(|entry| entry.to_ascii_lowercase() == *entry)
+        );
         assert!(
             REFUSED_PARTS
                 .iter()
@@ -495,49 +490,68 @@ mod tests {
     fn no_content_type_is_both_accepted_and_refused() {
         for (refused, _) in REFUSED_PARTS {
             assert!(part(refused).reason().is_some(), "{refused}");
-            assert!(!XML.contains(&refused) && !PICTURES.contains(&refused));
+            assert!(
+                !XML.contains(&refused) && PICTURES.iter().all(|(picture, _)| *picture != refused)
+            );
         }
         assert_eq!(
             part("image/svg+xml"),
             PartKind::Refused(Rejection::SvgPicture)
         );
-        assert_eq!(part("image/png"), PartKind::Picture);
+        assert!(matches!(part("image/png"), PartKind::Picture(_)));
         assert_eq!(part("application/x-unknown"), PartKind::Unknown);
         assert_eq!(part("text/xml"), PartKind::Unknown);
     }
 
     #[test]
-    fn pictures_are_recognized_by_their_signatures() {
-        for picture in [
-            &b"\x89PNG\r\n\x1a\n\x00"[..],
-            b"\xFF\xD8\xFF\xE0",
-            b"GIF89a",
-            b"GIF87a",
-            b"BM\x00\x00",
-            b"II*\x00",
-            b"MM\x00*",
-            b"II\xBC\x01",
+    fn pictures_begin_with_their_declared_formats_signature() {
+        let png = &b"\x89PNG\r\n\x1a\n\x00"[..];
+        let jpeg = &b"\xFF\xD8\xFF\xE0"[..];
+        for (content_type, picture) in [
+            ("image/png", png),
+            ("image/jpeg", jpeg),
+            ("image/gif", b"GIF89a"),
+            ("image/gif", b"GIF87a"),
+            ("image/vnd.ms-photo", b"II\xBC\x01"),
+            ("image/bmp", b"BM\x00\x00"),
+            ("image/tiff", b"II*\x00"),
+            ("image/tiff", b"MM\x00*"),
         ] {
-            assert!(is_accepted_picture(picture), "{picture:?}");
+            assert!(part(content_type).begins(picture), "{content_type}");
         }
-        // Metafiles are refused, whatever content type they are given.
-        let mut emf = vec![1, 0, 0, 0];
-        emf.resize(40, 0);
-        emf.extend_from_slice(b" EMF");
-        for metafile in [&emf[..], b"\xD7\xCD\xC6\x9A", b"\x01\x00\x09\x00\x00\x03"] {
-            assert!(!is_accepted_picture(metafile), "{metafile:?}");
+        // A picture of another format, even an accepted one, under a picture's content type.
+        assert!(!part("image/png").begins(jpeg));
+        assert!(!part("image/jpeg").begins(png));
+        for (content_type, _) in PICTURES {
+            // Metafiles, whatever content type they are given.
+            let mut emf = vec![1, 0, 0, 0];
+            emf.resize(40, 0);
+            emf.extend_from_slice(b" EMF");
+            for metafile in [&emf[..], b"\xD7\xCD\xC6\x9A", b"\x01\x00\x09\x00\x00\x03"] {
+                assert!(
+                    !part(content_type).begins(metafile),
+                    "{content_type} {metafile:?}"
+                );
+            }
+            // Nothing that could be XML, and nothing cut short.
+            for other in [
+                &b"<w:hdr/>"[..],
+                b"\xEF\xBB\xBF<?xml",
+                b"\xFF\xFE<\x00",
+                b" <x/>",
+                b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+                b"\x89PN",
+                b"",
+            ] {
+                assert!(
+                    !part(content_type).begins(other),
+                    "{content_type} {other:?}"
+                );
+            }
         }
-        for other in [
-            &b"<w:hdr/>"[..],
-            b"\xEF\xBB\xBF<?xml",
-            b"\xFF\xFE<\x00",
-            b" <x/>",
-            b"\x01\x00\x00\x00 EMF",
-            b"\x89PN",
-            b"",
-        ] {
-            assert!(!is_accepted_picture(other), "{other:?}");
-        }
+        // Only pictures are judged by their first bytes.
+        assert!(!part("application/xml").begins(b"<x/>"));
+        assert!(!part("image/svg+xml").begins(b"<svg/>"));
     }
 
     #[test]

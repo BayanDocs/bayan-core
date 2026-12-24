@@ -71,7 +71,7 @@ pub enum Rejection {
     EntryNotPart,
     /// A part of a kind the check does not know to be inert.
     UnacceptedPart,
-    /// A part that the check does not read whose bytes are not a picture in a format that the check accepts, whatever its content type says.
+    /// A part that the check does not read, a picture by its content type, whose bytes do not begin like a picture of the declared format.
     NotAPicture,
     /// A relationship of a type the check does not know to be inert.
     UnacceptedRelationship,
@@ -81,6 +81,8 @@ pub enum Rejection {
     UnresolvableTarget,
     /// A relationship of a kind that Word reads as XML whose target is not an XML part that the check reads.
     UnreadTarget,
+    /// A picture relationship (an image, a photo or a thumbnail) whose target is a part that is not a picture.
+    PictureTarget,
     /// An XML part that writes a namespace under both its Transitional and its Strict name, which the check reads as one vocabulary and Word may not.
     MixedSpellings,
     /// Macros: a VBA project or its data, or customizations that bind keys, toolbars, ribbon controls or form fields to macros.
@@ -157,6 +159,7 @@ impl Rejection {
             Self::ExternalRelationship,
             Self::UnresolvableTarget,
             Self::UnreadTarget,
+            Self::PictureTarget,
             Self::MixedSpellings,
             Self::Macros,
             Self::EmbeddedObject,
@@ -229,7 +232,7 @@ impl Rejection {
             Self::EntryNotPart => "a ZIP entry that is not a part of the package",
             Self::UnacceptedPart => "a part of a kind that the check does not know to be inert",
             Self::NotAPicture => {
-                "a part that the check does not read whose bytes are not a picture in a format that the check accepts"
+                "a part that the check does not read whose bytes do not begin like a picture of the format that its content type declares"
             }
             Self::UnacceptedRelationship => {
                 "a relationship of a type that the check does not know to be inert"
@@ -240,6 +243,9 @@ impl Rejection {
             Self::UnresolvableTarget => "an internal relationship whose target is not a part name",
             Self::UnreadTarget => {
                 "a relationship of a kind that Word reads as XML whose target is not an XML part that the check reads"
+            }
+            Self::PictureTarget => {
+                "a picture relationship (an image, a photo or a thumbnail) whose target is a part that is not a picture"
             }
             Self::MixedSpellings => {
                 "an XML part that writes a namespace under both its Transitional and its Strict name, which the check reads as one and Word may not"
@@ -400,11 +406,16 @@ fn relationships(package: &bayan_opc::Package<'_>, reasons: &mut BTreeSet<Reject
             if let Some(reason) = kind.reason() {
                 reasons.insert(reason);
             }
-            // A target that names no part at all, such as a path to another computer, is not one the check can follow. A picture's target that names a part the package does not have is harmless (Word finds nothing there), but Word reads the target of every other accepted kind as XML, so it must be a part that the check reads.
+            // A target that names no part at all, such as a path to another computer, is not one the check can follow. Word reads the target of every accepted kind but pictures as XML, so it must be a part that the check reads. A picture's target must be a picture, which the rules for parts then judge by its content type and its bytes, so that no part that the check reads as XML, such as SVG markup in an `application/xml` part, reaches Word as a picture; a picture's target that names a part the package does not have is harmless (Word finds nothing there).
             match relationship.resolve(&source) {
                 Ok(Target::Part(target)) => {
                     if kind == kinds::RelationshipKind::Xml && !reads_as_xml(package, &target) {
                         reasons.insert(Rejection::UnreadTarget);
+                    }
+                    if kind == kinds::RelationshipKind::Picture
+                        && !leads_to_picture(package, &target)
+                    {
+                        reasons.insert(Rejection::PictureTarget);
                     }
                 }
                 Ok(Target::External(_)) | Err(_) => {
@@ -413,6 +424,17 @@ fn relationships(package: &bayan_opc::Package<'_>, reasons: &mut BTreeSet<Reject
             }
         }
     }
+}
+
+/// Whether a picture relationship to `name` leads to a picture or to nothing: to no part of the package, or to a part whose content type is a picture's (`image/…`, whatever the format), which the rules for parts judge.
+fn leads_to_picture(package: &bayan_opc::Package<'_>, name: &PartName) -> bool {
+    !package.contains(name)
+        || (!name.is_relationships_part()
+            && package.content_type(name).is_some_and(|content_type| {
+                content_type
+                    .get(..6)
+                    .is_some_and(|kind| kind.eq_ignore_ascii_case("image/"))
+            }))
 }
 
 /// Whether the package has the part `name` and the check reads it as XML, by its content type.
@@ -452,9 +474,9 @@ fn parts(package: &bayan_opc::Package<'_>, limits: &Limits, reasons: &mut BTreeS
             continue;
         }
         if !kind.is_xml() {
-            // Word finds a part by the relationship that leads to it, so a part that the check does not read must be one that no reader could take for XML: a picture in a format the check accepts, by its own bytes, whatever its content type says.
+            // Word finds a part by the relationship that leads to it, so a part that the check does not read must be one that no reader could take for XML: a picture whose bytes begin like the format that its content type declares.
             match package.read_part(part) {
-                Ok(bytes) if kinds::is_accepted_picture(&bytes) => {}
+                Ok(bytes) if kind.begins(&bytes) => {}
                 Ok(_) => {
                     reasons.insert(Rejection::NotAPicture);
                 }
