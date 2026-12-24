@@ -1487,6 +1487,26 @@ fn word_reads_no_elements_content_in_its_place() {
             BTreeSet::from([Rejection::ProcessContent, Rejection::ControlBlocks])
         );
     }
+    // The review of bayan-core#66 at a2b95a1 (comment 8046853653) found the same gap on its own, with these three packages, (g), (h) and (i), each accepted there: the picture block and a binding block in such a wrapper, the same the other way round, and the wrapper in a branch of alternate content.
+    let wrap = r#"xmlns:x="urn:example:x" mc:Ignorable="x" mc:ProcessContent="x:wrap""#;
+    let binding = r#"<w:dataBinding w:xpath="/root[1]/pic[1]" w:storeItemID="{00000000-0000-0000-0000-000000000000}"/>"#;
+    for control in [
+        format!(
+            "<w:sdt {wrap}><w:sdtPr><w:picture/></w:sdtPr><x:wrap><w:sdtPr>{binding}</w:sdtPr></x:wrap><w:sdtContent><w:p/></w:sdtContent></w:sdt>"
+        ),
+        format!(
+            "<w:sdt {wrap}><w:sdtPr>{binding}</w:sdtPr><x:wrap><w:sdtPr><w:picture/></w:sdtPr></x:wrap><w:sdtContent><w:p/></w:sdtContent></w:sdt>"
+        ),
+        format!(
+            r#"<w:sdt {wrap}><w:sdtPr><w:picture/></w:sdtPr><mc:AlternateContent><mc:Choice Requires="w14"><x:wrap><w:sdtPr>{binding}</w:sdtPr></x:wrap></mc:Choice></mc:AlternateContent><w:sdtContent><w:p/></w:sdtContent></w:sdt>"#
+        ),
+    ] {
+        assert_eq!(
+            reasons(&body(&control)),
+            BTreeSet::from([Rejection::ProcessContent, Rejection::ControlBlocks]),
+            "{control}"
+        );
+    }
     // Wherever it is: on any element, under any prefix of the Markup Compatibility namespace, in any part, and whatever it names.
     assert_refused_only(
         &body(&format!("<w:p{process}><w:r><w:t>x</w:t></w:r></w:p>")),
