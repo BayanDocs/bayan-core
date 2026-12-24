@@ -1,6 +1,6 @@
 //! The safety check's rules for the XML of a part: the elements and attributes that embed, link, load or run something, and the fields ([`super::fields`]).
 //!
-//! Every XML part of the package is read with bayan-xml and every element is looked at, in every branch of Markup Compatibility and inside elements of namespaces the check does not know: unlike the tagger, which takes the branch that Word would take and skips unknown extensions, the check cannot know which branch Word takes or which elements Word removes, so it refuses whatever any of them holds. Markup Compatibility can also make Word read the content of an element in the element's place, as its parent's content (`mc:ProcessContent`, ECMA-376 Part 3 §7.3 and §9.2), which would let the rules that look at an element's surroundings read it otherwise than Word, so a part that asks for it is refused. Every element that the check reads therefore stands, for Word, where the check reads it, inside a branch that Word reads in place of its `mc:AlternateContent` if it takes that branch, or inside an element outside WordprocessingML, which Word reads as itself, removes with all its content or refuses. The rules that look at an element's surroundings read a branch in place, as Word reads the branch it takes, and an element outside WordprocessingML as an element of its own: a run in one is no paragraph's content, a field may not cross either, and a block of content control properties belongs to its nearest WordprocessingML ancestor, whatever stands between. Elements are recognized by their namespace, in its Transitional or Strict spelling ([`crate::scan::vocabulary`]), and their local name, which XML compares exactly. A part must write each namespace that has both under one of them only ([`SPELLINGS`]): Word may read only the name that the part's conformance class uses, so that markup under the other, such as instruction text, would be markup that the check reads and Word does not.
+//! Every XML part of the package is read with bayan-xml and every element is looked at, in every branch of Markup Compatibility and inside elements of namespaces the check does not know: unlike the tagger, which takes the branch that Word would take and skips unknown extensions, the check cannot know which branch Word takes or which elements Word removes, so it refuses whatever any of them holds. Markup Compatibility can also make Word read the content of an element in the element's place, as its parent's content (`mc:ProcessContent`, ECMA-376 Part 3 §7.3 and §9.2), which would let the rules that look at an element's surroundings read it otherwise than Word, so a part that asks for it is refused. Every element that the check reads therefore stands, for Word, where the check reads it, inside a branch that Word reads in place of its `mc:AlternateContent` if it takes that branch, or inside an element outside WordprocessingML, which Word reads as itself, removes with all its content or refuses. The rules that look at an element's surroundings read a branch in place, as Word reads the branch it takes, and an element outside WordprocessingML as an element of its own: a run in one is no paragraph's content, a field may not cross either, and a block of content control properties belongs to its nearest WordprocessingML ancestor, whatever stands between. Relationships parts, whose relationships bayan-opc reads, are read too, by [`RelationshipsPart`], for what bayan-opc does not read: any element but their relationships. Elements are recognized by their namespace, in its Transitional or Strict spelling ([`crate::scan::vocabulary`]), and their local name, which XML compares exactly. A part must write each namespace that has both under one of them only ([`SPELLINGS`]): Word may read only the name that the part's conformance class uses, so that markup under the other, such as instruction text, would be markup that the check reads and Word does not.
 //!
 //! The elements the check refuses, wherever they are:
 //!
@@ -684,4 +684,44 @@ impl Handler for Markup<'_> {
                 .instruction_text(visibility, &text.decoded(), self.reasons);
         }
     }
+}
+
+/// The safety check's handler for a relationships part, whose relationships bayan-opc reads: give it to [`crate::scan::events::read`], then ask [`RelationshipsPart::holds_more`].
+///
+/// bayan-opc reads the `Relationship` elements that stand directly in the root, and keeps every element of another namespace there as an extension, which Markup Compatibility allows in a relationships part (ECMA-376 Part 2 §6.5.3.2), without reading what it holds. Word applies Markup Compatibility first, so it may find relationships in a branch of alternate content or in an element whose content it reads in its place, which the check would never judge: a relationships part with any element but its root and the relationships directly in it is refused, and so is a relationship that holds an element.
+#[derive(Debug, Default)]
+pub struct RelationshipsPart {
+    /// How many elements are open.
+    depth: usize,
+    /// Whether the part has an element but its root and the relationships directly in it.
+    more: bool,
+}
+
+impl RelationshipsPart {
+    /// Whether the part holds an element but its root, `Relationships`, and the `Relationship` elements directly in it, which hold none.
+    #[must_use]
+    pub fn holds_more(&self) -> bool {
+        self.more
+    }
+}
+
+impl Handler for RelationshipsPart {
+    fn start(&mut self, start: &Start<'_, '_>) {
+        let name = start.name();
+        let expected = match self.depth {
+            0 => Some("Relationships"),
+            1 => Some("Relationship"),
+            _ => None,
+        };
+        if name.namespace != bayan_opc::relationships::NAMESPACE || Some(name.local) != expected {
+            self.more = true;
+        }
+        self.depth = self.depth.saturating_add(1);
+    }
+
+    fn end(&mut self, _name: Name<'_>) {
+        self.depth = self.depth.saturating_sub(1);
+    }
+
+    fn text(&mut self, _text: Text<'_>) {}
 }

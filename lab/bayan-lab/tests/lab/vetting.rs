@@ -616,6 +616,87 @@ fn every_external_relationship_is_refused_wherever_it_is() {
     assert_accepted(&base().bytes());
 }
 
+/// A package with a picture relationship from its main part, whose relationships part and the package's are `document` and `package`, as written.
+fn with_relationships_parts(package: &str, document: &str) -> Vec<u8> {
+    let entries: Vec<ZipEntry> = Docx::new("<w:p/>")
+        .relationship(
+            "word/document.xml",
+            &rel::of("image"),
+            "media/missing.png",
+            false,
+        )
+        .entries()
+        .into_iter()
+        .map(|entry| match entry.name.as_slice() {
+            b"_rels/.rels" => ZipEntry::deflated("_rels/.rels", package.as_bytes()),
+            b"word/_rels/document.xml.rels" => {
+                ZipEntry::deflated("word/_rels/document.xml.rels", document.as_bytes())
+            }
+            _ => entry,
+        })
+        .collect();
+    zip(&entries)
+}
+
+#[test]
+fn a_relationships_part_holds_its_relationships_only() {
+    // Found in the look at every place where Markup Compatibility could change what Word reads, which the orchestrator asked for with round 3 of the review of bayan-core#66: bayan-opc reads only the relationships directly in a relationships part's root and keeps every element of another namespace there, which Markup Compatibility allows (ECMA-376 Part 2 §6.5.3.2), without reading what it holds. An external relationship in a branch of alternate content, or in an element whose content Word reads in its place, was never judged, and the check at a2b95a1 accepted both packages; written directly in the root, it is refused.
+    const NAMESPACE: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+    let root = |content: &str, attributes: &str| {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="{NAMESPACE}"{attributes}>{content}</Relationships>"#
+        )
+    };
+    let document = r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>"#;
+    let picture = r#"<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/missing.png"/>"#;
+    let external = r#"<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="https://example.com/x.png" TargetMode="External"/>"#;
+    // As Word writes them, with a comment between: accepted; the external relationship in the root: refused for it.
+    assert_accepted(&with_relationships_parts(
+        &root(document, ""),
+        &root(&format!("{picture}<!-- a comment -->"), ""),
+    ));
+    assert_refused_only(
+        &with_relationships_parts(
+            &root(document, ""),
+            &root(&format!("{picture}{external}"), ""),
+        ),
+        Rejection::ExternalRelationship,
+    );
+    let compatibility = format!(
+        r#" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:r="{NAMESPACE}" xmlns:x="urn:example:wrap" mc:Ignorable="x" mc:ProcessContent="x:wrap""#
+    );
+    for hidden in [
+        // In a branch of alternate content: the Choice, and the Fallback.
+        format!(
+            r#"<mc:AlternateContent><mc:Choice Requires="r">{external}</mc:Choice><mc:Fallback>{external}</mc:Fallback></mc:AlternateContent>"#
+        ),
+        // In an element whose content Word reads in its place.
+        format!("<x:wrap>{external}</x:wrap>"),
+        // An element of an ignorable namespace, which Word removes with its content: the check does not guess which elements Word removes.
+        "<x:wrap/>".to_owned(),
+        // Inside a relationship.
+        format!(
+            r#"<Relationship Id="rId8" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/missing.png"><x:wrap>{external}</x:wrap></Relationship>"#
+        ),
+    ] {
+        assert_refused_only(
+            &with_relationships_parts(
+                &root(document, ""),
+                &root(&format!("{picture}{hidden}"), &compatibility),
+            ),
+            Rejection::RelationshipsMarkup,
+        );
+        // In the package's relationships part.
+        assert_refused_only(
+            &with_relationships_parts(
+                &root(&format!("{document}{hidden}"), &compatibility),
+                &root(picture, ""),
+            ),
+            Rejection::RelationshipsMarkup,
+        );
+    }
+}
+
 // Embedded objects and ActiveX controls.
 
 #[test]
