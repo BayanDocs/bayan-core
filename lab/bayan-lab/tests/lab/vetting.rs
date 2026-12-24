@@ -1335,6 +1335,52 @@ fn parts_of_kinds_the_check_does_not_accept() {
     assert_refused_only(&part("model/gltf-binary"), Rejection::UnacceptedPart);
     assert_accepted(&part("image/png"));
     assert_accepted(&part("IMAGE/PNG"));
+}
+
+/// The first bytes of an EMF picture: the header record, with " EMF" at offset 40.
+fn emf() -> Vec<u8> {
+    let mut bytes = vec![1, 0, 0, 0];
+    bytes.resize(40, 0);
+    bytes.extend_from_slice(b" EMF");
+    bytes.resize(108, 0);
+    bytes
+}
+
+#[test]
+fn metafiles_are_refused_whatever_they_are_called() {
+    // The security review of bayan-core#66: EMF and WMF records can name files outside the document, and the check does not read them.
+    let picture = |content_type: &str, bytes: &[u8]| {
+        Docx::new("<w:p/>")
+            .typed_part(
+                "word/document.xml",
+                "word/media/image1.emf",
+                &rel::of("image"),
+                content_type,
+                bytes,
+            )
+            .bytes()
+    };
+    assert_refused_only(&picture("image/x-emf", &emf()), Rejection::Metafile);
+    assert_refused_only(&picture("IMAGE/X-EMF", &emf()), Rejection::Metafile);
+    assert_refused_only(
+        &picture("image/x-wmf", b"\xD7\xCD\xC6\x9A\x00\x00"),
+        Rejection::Metafile,
+    );
+    // Under a raster format's content type, a metafile is no picture the check accepts.
+    assert_refused_only(&picture("image/png", &emf()), Rejection::NotAPicture);
+    assert_refused_only(
+        &picture("image/jpeg", b"\x01\x00\x09\x00\x00\x03"),
+        Rejection::NotAPicture,
+    );
+    // A thumbnail too.
+    let thumbnail = Docx::new("<w:p/>").typed_part(
+        "",
+        "docProps/thumbnail.emf",
+        "http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail",
+        "image/x-emf",
+        &emf(),
+    );
+    assert_refused_only(&thumbnail.bytes(), Rejection::Metafile);
     let add_in = Docx::new("<w:p/>").typed_part("", "word/webextensions/webextension1.xml", ms::WEB_EXTENSION, "application/vnd.ms-office.webextension+xml", b"<we:webextension xmlns:we=\"http://schemas.microsoft.com/office/webextensions/webextension/2010/11\"/>");
     assert_refused_only(&add_in.bytes(), Rejection::WebExtension);
     let printer = Docx::new("<w:p/>").typed_part(

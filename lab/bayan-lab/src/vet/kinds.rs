@@ -2,7 +2,7 @@
 //!
 //! A content type is compared without regard to the case of ASCII letters, as ECMA-376 Part 2 §10.1.2.2 compares media types, and must match an entry exactly otherwise (a parameter such as `; charset=…` makes it unknown). A relationship type is compared exactly, as Part 2 §6.5.3 says: "the two URIs are treated as strings and considered identical if and only if the strings have the same sequence of characters". Whatever is not listed is refused, with the reason of its known kind where it has one ("a part of a kind that the check does not know to be inert" otherwise).
 //!
-//! The lists hold what a `.docx` document is made of: the WordprocessingML parts of ECMA-376 Part 1 §11 and §15 and of Word's own extensions ([MS-DOCX]), in their Transitional and Strict spellings; DrawingML charts, SmartArt and their Microsoft extensions; themes; custom XML data; the document properties; and pictures in the raster and metafile formats that Word writes. SVG pictures are refused: SVG can refer to resources outside the document, and the check does not read pictures.
+//! The lists hold what a `.docx` document is made of: the WordprocessingML parts of ECMA-376 Part 1 §11 and §15 and of Word's own extensions ([MS-DOCX]), in their Transitional and Strict spellings; DrawingML charts, SmartArt and their Microsoft extensions; themes; custom XML data; the document properties; and pictures in the raster formats that Word writes. SVG pictures and metafiles (EMF and WMF) are refused: SVG can refer to resources outside the document, metafile records can name files outside it, and the check does not read pictures.
 
 use super::Rejection;
 
@@ -80,20 +80,18 @@ const XML: [&str; 34] = [
     "application/xml",
 ];
 
-/// The pictures the check accepts, by content type, in lower case and sorted: the raster and metafile formats that Word writes. The check does not decode them; a flaw in Word's decoders is residual risk 1 of ADR-0031.
-const PICTURES: [&str; 8] = [
+/// The pictures the check accepts, by content type, in lower case and sorted: the raster formats that Word writes. The check does not decode them; a flaw in Word's decoders is residual risk 1 of ADR-0031. Metafiles (EMF and WMF) are refused: their records can name files outside the document, such as colour profiles that Windows' graphics layer may open, and the check does not read them.
+const PICTURES: [&str; 6] = [
     "image/bmp",
     "image/gif",
     "image/jpeg",
     "image/png",
     "image/tiff",
     "image/vnd.ms-photo",
-    "image/x-emf",
-    "image/x-wmf",
 ];
 
 /// Content types the check refuses for a known reason, in lower case and sorted.
-const REFUSED_PARTS: [(&str, Rejection); 43] = [
+const REFUSED_PARTS: [(&str, Rejection); 45] = [
     ("application/font-sfnt", Rejection::EmbeddedFonts),
     ("application/msword", Rejection::EmbeddedObject),
     ("application/pdf", Rejection::EmbeddedObject),
@@ -197,6 +195,8 @@ const REFUSED_PARTS: [(&str, Rejection); 43] = [
     ("font/sfnt", Rejection::EmbeddedFonts),
     ("font/ttf", Rejection::EmbeddedFonts),
     ("image/svg+xml", Rejection::SvgPicture),
+    ("image/x-emf", Rejection::Metafile),
+    ("image/x-wmf", Rejection::Metafile),
     ("message/rfc822", Rejection::EmbeddedObject),
     ("text/html", Rejection::AltChunk),
     ("text/rtf", Rejection::AltChunk),
@@ -219,10 +219,10 @@ pub fn part(content_type: &str) -> PartKind {
     }
 }
 
-/// Whether `bytes` begin with the signature of a picture format that the check accepts: PNG, JPEG, GIF, BMP, TIFF, JPEG XR, EMF or WMF. None of them can begin an XML document, which starts with `<`, white space or a byte order mark, so no reader can take such a part for XML.
+/// Whether `bytes` begin with the signature of a picture format that the check accepts: PNG, JPEG, GIF, BMP, TIFF or JPEG XR. None of them can begin an XML document, which starts with `<`, white space or a byte order mark, so no reader can take such a part for XML. A metafile (EMF or WMF) is not one of them, whatever content type the package gives it.
 #[must_use]
 pub fn is_accepted_picture(bytes: &[u8]) -> bool {
-    const SIGNATURES: [&[u8]; 12] = [
+    const SIGNATURES: [&[u8]; 9] = [
         b"\x89PNG\r\n\x1a\n",
         b"\xFF\xD8\xFF",
         b"GIF87a",
@@ -233,14 +233,8 @@ pub fn is_accepted_picture(bytes: &[u8]) -> bool {
         // JPEG XR (HD Photo, ITU-T T.832 Annex A): "II", 0xBC and the version.
         b"II\xBC\x00",
         b"II\xBC\x01",
-        // WMF: the placeable header's key, or a metafile header in memory or on disk with its size of 9 words ([MS-WMF] 2.3.2).
-        b"\xD7\xCD\xC6\x9A",
-        b"\x01\x00\x09\x00",
-        b"\x02\x00\x09\x00",
     ];
-    // EMF: the header record (type 1) with the signature " EMF" at offset 40 ([MS-EMF] 2.3.4.2).
-    let emf = bytes.starts_with(b"\x01\x00\x00\x00") && bytes.get(40..44) == Some(&b" EMF"[..]);
-    emf || SIGNATURES
+    SIGNATURES
         .iter()
         .any(|signature| bytes.starts_with(signature))
 }
@@ -523,15 +517,16 @@ mod tests {
             b"II*\x00",
             b"MM\x00*",
             b"II\xBC\x01",
-            b"\xD7\xCD\xC6\x9A",
-            b"\x01\x00\x09\x00\x00\x03",
         ] {
             assert!(is_accepted_picture(picture), "{picture:?}");
         }
+        // Metafiles are refused, whatever content type they are given.
         let mut emf = vec![1, 0, 0, 0];
         emf.resize(40, 0);
         emf.extend_from_slice(b" EMF");
-        assert!(is_accepted_picture(&emf));
+        for metafile in [&emf[..], b"\xD7\xCD\xC6\x9A", b"\x01\x00\x09\x00\x00\x03"] {
+            assert!(!is_accepted_picture(metafile), "{metafile:?}");
+        }
         for other in [
             &b"<w:hdr/>"[..],
             b"\xEF\xBB\xBF<?xml",

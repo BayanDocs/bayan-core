@@ -8,7 +8,7 @@
 //!
 //! - **Bytes outside the package** ([`container`]): the first local file header must be at offset 0, the entries must follow one another without a gap up to the central directory, the central directory must run without a gap up to the end records, and the end records must end the file. ZIP comments, a central directory signature and ZIP64 extensible data, which hold any bytes and which no `.docx` needs, are refused too.
 //! - **What the scanner refuses**: a file larger than the limit, an OLE compound file, a package that bayan-opc refuses, a template, a macro-enabled document, a main part that is not WordprocessingML, a part that bayan-xml refuses.
-//! - **Parts and relationships** ([`kinds`]): every ZIP entry must be a part (or the content types stream, or a folder), every part must have a content type that the check knows to be inert, and every relationship, in every relationships part, must be internal, of a type that the check knows to be inert, and must name a part. Because Word finds parts by their relationships, not by their content types, a part that the check does not read must hold a picture in a format the check accepts, by its own bytes, and a relationship of a kind that Word reads as XML must lead to a part that the check reads. Macros and VBA, embedded and linked objects, ActiveX controls, altChunk, embedded fonts, digital signatures, add-ins, printer settings, mail-merge data, subdocuments and frames, SVG pictures and every unknown kind fall here.
+//! - **Parts and relationships** ([`kinds`]): every ZIP entry must be a part (or the content types stream, or a folder), every part must have a content type that the check knows to be inert, and every relationship, in every relationships part, must be internal, of a type that the check knows to be inert, and must name a part. Because Word finds parts by their relationships, not by their content types, a part that the check does not read must hold a picture in a format the check accepts, by its own bytes, and a relationship of a kind that Word reads as XML must lead to a part that the check reads. Macros and VBA, embedded and linked objects, ActiveX controls, altChunk, embedded fonts, digital signatures, add-ins, printer settings, mail-merge data, subdocuments and frames, SVG pictures, metafiles (EMF and WMF) and every unknown kind fall here.
 //! - **Markup** ([`markup`]): every XML part is read, and elements that embed or link objects, controls, altChunk, subdocuments, frames, mail-merge settings, schema libraries, macro bindings, embedded fonts, signature lines, online videos and content that Word fills in from custom XML data are refused, as are links to outside addresses written in VML or DrawingML.
 //! - **Fields** ([`fields`]): every field, simple or complex, in every part, in the current and the original version of its tracked changes and with every change shown, and in every branch of Markup Compatibility, is classified by its type, compared without regard to case; fields that fetch or run something, fields of types the check does not recognize, fields whose type another field produces, links to outside addresses, fields that run across a story or across markup that Word may leave out, and fields whose type is written with anything but instruction text are refused.
 //! - **Policy** ([`policy`]): documents found at a path that contains "crash" or "fuzz", in any letter case, documents found where a source's test suite keeps exploit, crash or fuzzer samples, and private (T2) documents, even when their content passes every rule.
@@ -97,6 +97,8 @@ pub enum Rejection {
     DigitalSignature,
     /// An SVG picture.
     SvgPicture,
+    /// An EMF or WMF picture, whose records can name files outside the document.
+    Metafile,
     /// An Office add-in.
     WebExtension,
     /// Printer settings.
@@ -157,6 +159,7 @@ impl Rejection {
             Self::EmbeddedFonts,
             Self::DigitalSignature,
             Self::SvgPicture,
+            Self::Metafile,
             Self::WebExtension,
             Self::PrinterSettings,
             Self::MailMerge,
@@ -247,6 +250,9 @@ impl Rejection {
             }
             Self::DigitalSignature => "a digital signature or a signature line",
             Self::SvgPicture => "an SVG picture, which can refer to resources outside the document",
+            Self::Metafile => {
+                "an EMF or WMF picture, whose records can name files outside the document"
+            }
             Self::WebExtension => "an Office add-in (a web extension or a task pane)",
             Self::PrinterSettings => {
                 "printer settings: binary data that Word hands to the printer driver"
