@@ -311,6 +311,58 @@ fn snapshots_shallow_snapshots_and_checkout() {
     assert!(trimmed.checkout(&first).is_err());
 }
 
+/// A change that decodes but that no document's state can take: an insertion at position 5 of an empty list. A forging replica writes it as JSON through the CRDT library directly, as in Loro 1.19.1's own `tests/fallible_checkout.rs`, and sends it as an ordinary binary update.
+const INSERT_PAST_THE_END: &str = r#"{"schema_version":1,"start_version":{},"peers":["3"],"changes":[{
+    "id":"0@0","timestamp":0,"deps":[],"lamport":0,"msg":null,"ops":[{
+    "container":"cid:root-l:List","counter":0,
+    "content":{"type":"insert","pos":5,"value":[0]}}]}]}"#;
+
+/// [`INSERT_PAST_THE_END`] as the binary update that a forging replica sends. Its document shows no version of its own (it is detached), so the library stores the change without applying it.
+fn update_the_state_refuses() -> Vec<u8> {
+    let forger = loro::LoroDoc::new();
+    forger.detach();
+    forger
+        .import_json_updates(INSERT_PAST_THE_END)
+        .expect("a detached document stores the change unchecked");
+    forger
+        .export(loro::ExportMode::all_updates())
+        .expect("exporting the forged change")
+}
+
+/// A document that shows an older version stores an imported change without checking it against its state, so returning to the latest version can meet history that the state refuses. `checkout_latest` then returns the library's error instead of letting it panic, which `LoroDoc::checkout_to_latest` did and which Loro 1.18 deprecated, and the document keeps showing the older version and stays usable. A Loro release that changes this fails here.
+#[test]
+fn checkout_latest_refuses_history_that_the_state_cannot_take() {
+    let forged = update_the_state_refuses();
+    // A document that shows its latest version refuses the change at once, and stays usable.
+    let current = doc(2);
+    assert!(matches!(
+        current.import(&forged, &ImportLimits::UPDATE),
+        Err(ImportError::Rejected(_))
+    ));
+    assert!(!current.is_poisoned());
+    current.main_story().insert(0, "still writable").unwrap();
+    current.commit();
+
+    let a = doc(1);
+    let story = a.main_story();
+    story.insert(0, "first").unwrap();
+    a.commit();
+    let first = a.version();
+    story.insert(5, " second").unwrap();
+    a.commit();
+    a.checkout(&first).unwrap();
+    a.import(&forged, &ImportLimits::UPDATE)
+        .expect("a document that shows an older version stores the change unchecked");
+    assert!(matches!(a.checkout_latest(), Err(CrdtError::Library(_))));
+    assert!(a.is_detached());
+    assert!(!a.is_poisoned());
+    assert_eq!(a.main_story().text(), "first");
+    // It still shows the older version, and can show it again.
+    a.checkout(&first).unwrap();
+    assert!(a.is_detached());
+    assert_eq!(a.main_story().text(), "first");
+}
+
 #[test]
 fn updates_may_arrive_out_of_order() {
     let a = doc(1);

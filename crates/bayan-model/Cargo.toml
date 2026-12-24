@@ -11,7 +11,7 @@ publish.workspace = true
 [dependencies]
 bayan-crdt = { path = "../bayan-crdt" }
 
-# Tests only: a test plays a replica that stores, through Loro's own API, values this adapter refuses (tests/model/foreign.rs). The model itself uses Loro only through bayan-crdt.
+# Tests only: a test plays a replica that stores, through Loro's own API, values this adapter refuses, or history that no document's state can take (tests/model/foreign.rs). The model itself uses Loro only through bayan-crdt.
 [dev-dependencies]
 loro = { workspace = true }
 
