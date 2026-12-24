@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use super::Rejection;
 use super::fields::{ACCEPTED, ACTIVE, Instruction, MAX_INSTRUCTION};
 use super::lists::{Verdicts, parse_approved_list, parse_rejection_report};
-use super::markup::{IN_TYPE, SPELLINGS, THROUGH};
+use super::markup::{BOUND, IN_TYPE, SPELLINGS, THROUGH};
 use super::policy::{Samples, names_crash_or_fuzz, pattern_matches};
 use crate::hash::Sha256;
 use crate::manifest::Tier;
@@ -49,7 +49,7 @@ fn the_two_names_of_each_namespace_are_one_vocabulary() {
 #[test]
 fn the_markup_lists_are_sorted_and_unique() {
     // The handler looks elements up in them by binary search.
-    for list in [&THROUGH[..], &IN_TYPE[..]] {
+    for list in [&THROUGH[..], &IN_TYPE[..], &BOUND[..]] {
         assert!(list.windows(2).all(|pair| pair[0] < pair[1]), "{list:?}");
     }
     // The elements that make up fields are handled before either list is consulted.
@@ -306,23 +306,24 @@ fn kind(reason: Rejection) -> usize {
         Rejection::ActiveX => 24,
         Rejection::AltChunk => 25,
         Rejection::DataBinding => 26,
-        Rejection::EmbeddedFonts => 27,
-        Rejection::DigitalSignature => 28,
-        Rejection::SvgPicture => 29,
-        Rejection::Metafile => 30,
-        Rejection::WebExtension => 31,
-        Rejection::PrinterSettings => 32,
-        Rejection::MailMerge => 33,
-        Rejection::SubdocumentOrFrame => 34,
-        Rejection::AttachedTemplate => 35,
-        Rejection::SchemaLibrary => 36,
-        Rejection::OnlineVideo => 37,
-        Rejection::OutsideLink => 38,
-        Rejection::ActiveField(_) => 39,
-        Rejection::UnknownField => 40,
-        Rejection::ComputedFieldType => 41,
-        Rejection::SplitField => 42,
-        Rejection::UnreadableField => 43,
+        Rejection::BoundContent => 27,
+        Rejection::EmbeddedFonts => 28,
+        Rejection::DigitalSignature => 29,
+        Rejection::SvgPicture => 30,
+        Rejection::Metafile => 31,
+        Rejection::WebExtension => 32,
+        Rejection::PrinterSettings => 33,
+        Rejection::MailMerge => 34,
+        Rejection::SubdocumentOrFrame => 35,
+        Rejection::AttachedTemplate => 36,
+        Rejection::SchemaLibrary => 37,
+        Rejection::OnlineVideo => 38,
+        Rejection::OutsideLink => 39,
+        Rejection::ActiveField(_) => 40,
+        Rejection::UnknownField => 41,
+        Rejection::ComputedFieldType => 42,
+        Rejection::SplitField => 43,
+        Rejection::UnreadableField => 44,
     }
 }
 
@@ -332,8 +333,8 @@ fn every_reason_is_listed_with_a_fixed_and_distinct_message() {
     // In the order of the report, each once.
     assert!(all.windows(2).all(|pair| pair[0] < pair[1]));
     let kinds: BTreeSet<usize> = all.iter().map(|reason| kind(*reason)).collect();
-    assert_eq!(kinds, (0..=43).collect());
-    assert_eq!(all.len(), 43 + ACTIVE.len());
+    assert_eq!(kinds, (0..=44).collect());
+    assert_eq!(all.len(), 44 + ACTIVE.len());
     let messages: BTreeSet<String> = all.iter().map(|reason| reason.message()).collect();
     assert_eq!(messages.len(), all.len());
     for message in &messages {

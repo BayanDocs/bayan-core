@@ -1168,9 +1168,61 @@ fn content_that_word_fills_in_from_custom_xml_data() {
     // Word 2013's data binding fills a rich text content control with a whole document kept, escaped, in a custom XML part.
     let rich = r#"<w:sdt><w:sdtPr><w15:dataBinding xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" w:xpath="/root[1]/content[1]" w:storeItemID="{00000000-0000-0000-0000-000000000000}"/><w:richText/></w:sdtPr><w:sdtContent><w:p/></w:sdtContent></w:sdt>"#;
     assert_refused_only(&body(rich), Rejection::DataBinding);
-    // The older data binding fills in plain text only.
-    let plain = r#"<w:sdt><w:sdtPr><w:dataBinding w:xpath="/root[1]/title[1]" w:storeItemID="{00000000-0000-0000-0000-000000000000}"/><w:text/></w:sdtPr><w:sdtContent><w:p><w:r><w:t>Title</w:t></w:r></w:p></w:sdtContent></w:sdt>"#;
-    assert_accepted(&body(plain));
+    // The older data binding gives the content of every kind of control. The review of bayan-core#66: on a picture control, the picture comes from the custom XML data, where the check cannot see its format.
+    let picture = r#"<w:sdt><w:sdtPr><w:dataBinding w:xpath="/root[1]/pic[1]" w:storeItemID="{00000000-0000-0000-0000-000000000000}"/><w:picture/></w:sdtPr><w:sdtContent><w:p/></w:sdtContent></w:sdt>"#;
+    assert_refused_only(&body(picture), Rejection::BoundContent);
+    let control = |properties: &str| {
+        format!(
+            r#"<w:sdt><w:sdtPr>{properties}</w:sdtPr><w:sdtContent><w:p><w:r><w:t>x</w:t></w:r></w:p></w:sdtContent></w:sdt>"#
+        )
+    };
+    let binding = r#"<w:dataBinding w:xpath="/root[1]/item[1]" w:storeItemID="{00000000-0000-0000-0000-000000000000}"/>"#;
+    for kind in [
+        "<w:picture/>",
+        "<w:equation/>",
+        "<w:citation/>",
+        "<w:bibliography/>",
+        "<w:group/>",
+        r#"<w14:entityPicker xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"/>"#,
+        "<w:unknown/>",
+    ] {
+        assert_refused_only(
+            &body(&control(&format!("{binding}{kind}"))),
+            Rejection::BoundContent,
+        );
+        // In any order.
+        assert_refused_only(
+            &body(&control(&format!("{kind}{binding}"))),
+            Rejection::BoundContent,
+        );
+        // Without data binding, they are filled in by the document itself.
+        assert_accepted(&body(&control(kind)));
+    }
+    // The kinds that Word fills in with plain text, or a check box's state, are accepted with it.
+    for kind in [
+        "<w:text/>",
+        "<w:date/>",
+        "<w:comboBox/>",
+        "<w:dropDownList/>",
+        "<w:richText/>",
+        "",
+        r#"<w:docPartObj><w:docPartGallery w:val="Cover Pages"/></w:docPartObj>"#,
+        r#"<w14:checkbox xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"/>"#,
+    ] {
+        let properties = format!(
+            r#"<w:rPr><w:b/></w:rPr><w:alias w:val="Title"/><w:tag w:val="t"/><w:id w:val="1"/><w:placeholder><w:docPart w:val="x"/></w:placeholder><w:showingPlcHdr/>{binding}{kind}<w15:color xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" w:val="FF0000"/>"#
+        );
+        assert_accepted(&body(&control(&properties)));
+    }
+    // A bound control's properties are its own: a picture control inside its content is judged by its own properties.
+    let nested = format!(
+        r#"<w:sdt><w:sdtPr>{binding}<w:text/></w:sdtPr><w:sdtContent><w:p><w:sdt><w:sdtPr><w:picture/></w:sdtPr><w:sdtContent><w:r><w:t>x</w:t></w:r></w:sdtContent></w:sdt></w:p></w:sdtContent></w:sdt>"#
+    );
+    assert_accepted(&body(&nested));
+    let inner = format!(
+        r#"<w:sdt><w:sdtPr><w:text/></w:sdtPr><w:sdtContent><w:p><w:sdt><w:sdtPr>{binding}<w:picture/></w:sdtPr><w:sdtContent><w:r><w:t>x</w:t></w:r></w:sdtContent></w:sdt></w:p></w:sdtContent></w:sdt>"#
+    );
+    assert_refused_only(&body(&inner), Rejection::BoundContent);
 }
 
 #[test]

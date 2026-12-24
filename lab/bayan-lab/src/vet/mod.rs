@@ -93,6 +93,8 @@ pub enum Rejection {
     AltChunk,
     /// A content control that Word fills in, when it opens the document, from custom XML data that can hold a whole document (Word 2013's data binding).
     DataBinding,
+    /// A content control of a kind that Word fills in, when it opens the document, from custom XML data with more than plain text, such as a picture control, whose picture the data gives where no rule sees it.
+    BoundContent,
     /// Embedded fonts, or the setting that makes Word embed fonts.
     EmbeddedFonts,
     /// A digital signature or a signature line.
@@ -161,6 +163,7 @@ impl Rejection {
             Self::ActiveX,
             Self::AltChunk,
             Self::DataBinding,
+            Self::BoundContent,
             Self::EmbeddedFonts,
             Self::DigitalSignature,
             Self::SvgPicture,
@@ -253,6 +256,9 @@ impl Rejection {
             }
             Self::DataBinding => {
                 "a content control that Word fills in from custom XML data when it opens the document, data that can hold a whole document (Word 2013's data binding)"
+            }
+            Self::BoundContent => {
+                "a content control of a kind that Word fills in from custom XML data with more than plain text when it opens the document, such as a picture control"
             }
             Self::EmbeddedFonts => {
                 "embedded fonts, or the setting that makes Word embed fonts when it saves"

@@ -15,7 +15,7 @@
 //! - `sl:schemaLibrary`, which names schema and manifest files that Word may load;
 //! - VML signature lines (`o:signatureline`), which name a signature provider;
 //! - online videos (`wp15:webVideoPr`), which embed a web page;
-//! - Word 2013's data binding (`w15:dataBinding`), with which Word fills a rich text content control, when it opens the document, from an escaped, flattened WordprocessingML document stored in a custom XML part ([MS-DOCX] §2.5.1.6), where the check cannot see it (the older `w:dataBinding` only ever fills in plain text, [MS-OI29500] §2.1.193 a);
+//! - content that Word fills in from custom XML data when it opens the document, where the check cannot see it: Word 2013's data binding (`w15:dataBinding`), with which Word fills a rich text content control from an escaped, flattened WordprocessingML document stored in a custom XML part ([MS-DOCX] §2.5.1.6), and the older `w:dataBinding` on a content control of any kind but those that Word fills in with plain text or a check box's state ([`BOUND`]), such as a picture control, whose picture the bound data gives (ECMA-376 Part 1 §17.5.2.6);
 //!
 //! and the attributes that link to an address outside the document without a relationship: `href` and `src` on VML elements and `o:href` and `o:althref`, and a non-empty `action` on DrawingML's hyperlinks (`a:hlinkClick`, `a:hlinkHover`, `a:hlinkMouseOver`).
 //!
@@ -153,6 +153,39 @@ pub const IN_TYPE: [&str; 21] = [
     "rPr",
 ];
 
+/// The children of a content control's properties (`w:sdtPr`) that may stand beside the older data binding (`w:dataBinding`), sorted: the properties that the bound data does not change, and the kinds of control that Word fills in with plain text from it (ECMA-376 Part 1 §17.5.2.6). Word fills in a rich text control, which is what a control of no stated kind is, and a building-block gallery with plain text too ([MS-OI29500] §2.1.193 a). Beside them, Word 2010's check box (`w14:checkbox`), whose state the data gives, Word 2013's colour and appearance (`w15:color`, `w15:appearance`) and the checksum of the bound data (`w16sdtdh:storeItemChecksum`) may stand. Every other kind, such as a picture, an equation or a citation, takes content from the data that the check does not see.
+pub const BOUND: [&str; 18] = [
+    "alias",
+    "comboBox",
+    "dataBinding",
+    "date",
+    "docPartList",
+    "docPartObj",
+    "dropDownList",
+    "id",
+    "label",
+    "lock",
+    "placeholder",
+    "rPr",
+    "richText",
+    "showingPlcHdr",
+    "tabIndex",
+    "tag",
+    "temporary",
+    "text",
+];
+
+/// The properties of a content control (`w:sdtPr`) being read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Control {
+    /// How many elements enclose the properties ([`Markup::frames`] when they began).
+    depth: usize,
+    /// Whether Word fills the control in from custom XML data (`w:dataBinding`).
+    bound: bool,
+    /// Whether the properties hold anything that may not stand beside data binding ([`BOUND`]).
+    more: bool,
+}
+
 /// What an open element means for the rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Frame {
@@ -187,6 +220,8 @@ pub struct Markup<'r> {
     quiet: usize,
     /// For each namespace of [`SPELLINGS`], the names under which the part has written it so far: 1 for the Transitional name, 2 for the Strict one.
     spellings: [u8; SPELLINGS.len()],
+    /// The content control properties being read, innermost last.
+    controls: Vec<Control>,
 }
 
 impl<'r> Markup<'r> {
@@ -200,12 +235,41 @@ impl<'r> Markup<'r> {
             deleted: 0,
             quiet: 0,
             spellings: [0; SPELLINGS.len()],
+            controls: Vec::new(),
         }
     }
 
     /// The part has ended (or could not be read further): classifies the fields that are still open.
     pub fn finish(mut self) {
+        while let Some(control) = self.controls.pop() {
+            self.judge(control);
+        }
         self.fields.finish(self.reasons);
+    }
+
+    /// Notes a child of the innermost content control's properties, if the element at `depth` is one.
+    fn control_property(&mut self, depth: usize, ns: Option<Ns>, local: &str) {
+        let Some(control) = self.controls.last_mut() else {
+            return;
+        };
+        if control.depth.saturating_add(1) != depth {
+            return;
+        }
+        match (ns, local) {
+            (Some(Ns::W), "dataBinding") => control.bound = true,
+            (Some(Ns::W), local) if BOUND.binary_search(&local).is_ok() => {}
+            (Some(Ns::W14), "checkbox")
+            | (Some(Ns::W15), "color" | "appearance")
+            | (Some(Ns::W16), "storeItemChecksum") => {}
+            _ => control.more = true,
+        }
+    }
+
+    /// A content control's properties have ended: one that Word fills in from custom XML data with more than plain text is refused.
+    fn judge(&mut self, control: Control) {
+        if control.bound && control.more {
+            self.refuse(Rejection::BoundContent);
+        }
     }
 
     /// The views that see an element here.
@@ -407,6 +471,15 @@ impl Handler for Markup<'_> {
             self.spelling(attribute.namespace);
         }
         let ns = namespace(name.namespace).map(|(ns, _)| ns);
+        let depth = self.frames.len();
+        self.control_property(depth, ns, name.local);
+        if ns == Some(Ns::W) && name.local == "sdtPr" {
+            self.controls.push(Control {
+                depth,
+                bound: false,
+                more: false,
+            });
+        }
         self.field_code(ns, name.local);
         self.element(start, name.namespace, ns, name.local);
         let frame = if ns == Some(Ns::W) {
@@ -430,6 +503,10 @@ impl Handler for Markup<'_> {
             Some(Frame::Barrier) => self.fields.close_barrier(self.reasons),
             Some(Frame::Simple) => self.fields.end_simple(self.reasons),
             Some(Frame::Plain | Frame::Run | Frame::Instruction(_)) | None => {}
+        }
+        let depth = self.frames.len();
+        if let Some(control) = self.controls.pop_if(|control| control.depth == depth) {
+            self.judge(control);
         }
     }
 
