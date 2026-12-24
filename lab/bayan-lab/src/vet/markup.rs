@@ -11,7 +11,7 @@
 //! - `w:attachedTemplate`, the template attached to the document, and `w:saveThroughXslt`, an XSL transform that Word applies when it saves, both files outside the document, whatever relationship their `r:id` names;
 //! - `w:mailMerge`, mail-merge settings, whose data source and query Word opens and runs;
 //! - macro bindings of legacy form fields: `w:entryMacro` and `w:exitMacro`;
-//! - embedded fonts in the font table (`w:embedRegular`, `w:embedBold`, `w:embedItalic`, `w:embedBoldItalic`), and the setting `w:embedTrueTypeFonts` switched on, which would make Word embed the fonts it used, Microsoft's included, in the re-saved copy;
+//! - embedded fonts in the font table (`w:embedRegular`, `w:embedBold`, `w:embedItalic`, `w:embedBoldItalic`), and the setting `w:embedTrueTypeFonts` switched on (or with a `val` written without the prefix, which leaves open which value Word reads), which would make Word embed the fonts it used, Microsoft's included, in the re-saved copy;
 //! - `sl:schemaLibrary`, which names schema and manifest files that Word may load;
 //! - VML signature lines (`o:signatureline`), which name a signature provider;
 //! - online videos (`wp15:webVideoPr`), which embed a web page;
@@ -396,7 +396,10 @@ impl<'r> Markup<'r> {
             (Some(Ns::W), "embedRegular" | "embedBold" | "embedItalic" | "embedBoldItalic") => {
                 Some(Rejection::EmbeddedFonts)
             }
-            (Some(Ns::W), "embedTrueTypeFonts") if is_on(w_value(start)) => {
+            // A `val` written without the prefix, alone or beside `w:val`, leaves open which value Word reads, so it counts as on.
+            (Some(Ns::W), "embedTrueTypeFonts")
+                if is_on(w_value(start)) || start.attribute("", "val").is_some() =>
+            {
                 Some(Rejection::EmbeddedFonts)
             }
             (Some(Ns::SchemaLibrary), "schemaLibrary") => Some(Rejection::SchemaLibrary),

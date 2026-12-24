@@ -1511,6 +1511,9 @@ fn embedded_fonts_and_the_setting_that_embeds_them() {
         r#"<w:embedTrueTypeFonts w:val="1"/>"#,
         r#"<w:embedTrueTypeFonts w:val="true"/>"#,
         r#"<w:embedTrueTypeFonts w:val="on"/>"#,
+        // A value written without the prefix leaves open which one Word reads.
+        r#"<w:embedTrueTypeFonts w:val="0" val="1"/>"#,
+        r#"<w:embedTrueTypeFonts val="0"/>"#,
     ] {
         assert_refused_only(&settings(on), Rejection::EmbeddedFonts);
     }
