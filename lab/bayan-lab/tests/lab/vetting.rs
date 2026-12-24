@@ -1368,6 +1368,207 @@ fn a_content_control_has_one_block_of_properties() {
     assert_accepted(&body(nested));
     let alone = r#"<w:sdt><mc:AlternateContent><mc:Choice Requires="w14"><w:sdtPr><w:text/></w:sdtPr></mc:Choice></mc:AlternateContent><w:sdtContent><w:p/></w:sdtContent></w:sdt>"#;
     assert_accepted(&body(alone));
+    // The security re-check of bayan-core#66 (comment 8046716187), R3: a block counts for the content control that is its nearest WordprocessingML ancestor, whatever elements outside WordprocessingML stand between. Word removes an element of an ignorable namespace that it does not know, content and all, and keeps one of a namespace that it knows as itself, so the check counts at least the blocks that Word reads.
+    for wrapper in ["x:wrap", "w14:wrap"] {
+        let wrapped = format!(
+            r#"<w:sdt xmlns:x="urn:example:wrap" mc:Ignorable="x"><w:sdtPr>{binding}</w:sdtPr><{wrapper}><w:sdtPr><w:picture/></w:sdtPr></{wrapper}><w:sdtContent><w:p/></w:sdtContent></w:sdt>"#
+        );
+        assert_refused_only(&body(&wrapped), Rejection::ControlBlocks);
+        let alone = format!(
+            r#"<w:sdt xmlns:x="urn:example:wrap" mc:Ignorable="x"><{wrapper}><w:sdtPr><w:text/></w:sdtPr></{wrapper}><w:sdtContent><w:p/></w:sdtContent></w:sdt>"#
+        );
+        assert_accepted(&body(&alone));
+    }
+    // A block whose nearest WordprocessingML ancestor is not a content control belongs to none, which the specification does not provide for: directly in the body, in a paragraph (also behind an element outside WordprocessingML), in a control's content and in another block.
+    for misplaced in [
+        "<w:sdtPr><w:text/></w:sdtPr><w:p/>",
+        "<w:p><w:sdtPr><w:text/></w:sdtPr></w:p>",
+        r#"<w:p><x:wrap xmlns:x="urn:example:wrap"><w:sdtPr><w:text/></w:sdtPr></x:wrap></w:p>"#,
+        "<w:sdt><w:sdtContent><w:sdtPr><w:text/></w:sdtPr><w:p/></w:sdtContent></w:sdt>",
+        "<w:sdt><w:sdtPr><w:sdtPr><w:text/></w:sdtPr></w:sdtPr><w:sdtContent><w:p/></w:sdtContent></w:sdt>",
+    ] {
+        assert_refused_only(&body(misplaced), Rejection::ControlBlocks);
+    }
+}
+
+#[test]
+fn word_reads_no_elements_content_in_its_place() {
+    // The security re-check of bayan-core#66 (comment 8046716187), R3: Word removes an element that `mc:ProcessContent` names and reads its content in its place, so a block of properties in such a wrapper is a second block of the control around it, which the check at a2b95a1 counted for no control: it accepted both packages. A part may not ask for that at all, and the wrapped block counts for its control too.
+    let process = r#" xmlns:x="urn:example:wrap" mc:Ignorable="x" mc:ProcessContent="x:wrap""#;
+    let binding = r#"<w:dataBinding w:xpath="/root/picture" w:storeItemID="{00000000-0000-0000-0000-000000000001}"/>"#;
+    let content = "<w:sdtContent><w:p><w:r><w:t>x</w:t></w:r></w:p></w:sdtContent>";
+    for (first, second) in [(binding, "<w:picture/>"), ("<w:picture/>", binding)] {
+        let control = format!(
+            "<w:sdt{process}><w:sdtPr>{first}</w:sdtPr><x:wrap><w:sdtPr>{second}</w:sdtPr></x:wrap>{content}</w:sdt>"
+        );
+        assert_eq!(
+            reasons(&body(&control)),
+            BTreeSet::from([Rejection::ProcessContent, Rejection::ControlBlocks])
+        );
+    }
+    // Wherever it is: on any element, under any prefix of the Markup Compatibility namespace, in any part, and whatever it names.
+    assert_refused_only(
+        &body(&format!("<w:p{process}><w:r><w:t>x</w:t></w:r></w:p>")),
+        Rejection::ProcessContent,
+    );
+    let prefixed = r#"<w:p xmlns:x="urn:example:wrap" xmlns:compat="http://schemas.openxmlformats.org/markup-compatibility/2006" compat:Ignorable="x" compat:ProcessContent="x:*"><x:wrap><w:r><w:t>x</w:t></w:r></x:wrap></w:p>"#;
+    assert_refused_only(&body(prefixed), Rejection::ProcessContent);
+    let header = format!(
+        "<w:hdr {STORY}{process}><w:p><x:wrap><w:r><w:t>x</w:t></w:r></x:wrap></w:p></w:hdr>"
+    );
+    assert_refused_only(
+        &Docx::new("<w:p/>")
+            .typed_part(
+                "word/document.xml",
+                "word/header1.xml",
+                &rel::of("header"),
+                HEADER_TYPE,
+                header.as_bytes(),
+            )
+            .bytes(),
+        Rejection::ProcessContent,
+    );
+    // An attribute of that name in another namespace, or in none, is not Markup Compatibility.
+    assert_accepted(&body(
+        r#"<w:p xmlns:x="urn:example:wrap" x:ProcessContent="x:wrap" ProcessContent="x:wrap"><w:r><w:t>x</w:t></w:r></w:p>"#,
+    ));
+}
+
+#[test]
+fn the_rules_read_an_element_where_word_reads_it_through_markup_compatibility() {
+    // Asked for with the third finding from Markup Compatibility in a row (the orchestrator's CHANGES LAB-002, round 3): each rule that looks at an element's surroundings, with the element that decides it behind each thing that Markup Compatibility removes or replaces before Word reads the markup. A branch, an `mc:Choice` or an `mc:Fallback`, is read in place, as Word reads the branch that it takes, and must hold whole fields. An element outside WordprocessingML, of an ignorable namespace that Word removes with its content or of a namespace that Word does not know, is no paragraph's content, holds no part of a field and does not hide a block of properties from its control; one whose content Word reads in its place (`mc:ProcessContent`) is refused on its own, and read like the others.
+    const BEGIN: &str = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r>"#;
+    const END: &str = r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+    const PAGE: &str = r#"<w:r><w:instrText xml:space="preserve">PAGE </w:instrText></w:r>"#;
+    const MASK: &str = r#"<w:r><w:instrText xml:space="preserve">DATE </w:instrText></w:r>"#;
+    const DDE: &str = r#"<w:instrText xml:space="preserve">DDEAUTO x y</w:instrText>"#;
+    const BINDING: &str = r#"<w:dataBinding w:xpath="/root/picture" w:storeItemID="{00000000-0000-0000-0000-000000000001}"/>"#;
+    const CONTENT: &str = "<w:sdtContent><w:p/></w:sdtContent>";
+    // Each wrapper, and whether it is a branch.
+    let wrappers = [
+        (
+            r#"<mc:AlternateContent><mc:Choice Requires="w14">"#,
+            "</mc:Choice></mc:AlternateContent>",
+            true,
+        ),
+        (
+            r#"<mc:AlternateContent><mc:Choice Requires="w14"/><mc:Fallback>"#,
+            "</mc:Fallback></mc:AlternateContent>",
+            true,
+        ),
+        (
+            r#"<x:wrap xmlns:x="urn:example:wrap" mc:Ignorable="x">"#,
+            "</x:wrap>",
+            false,
+        ),
+        (r#"<x:wrap xmlns:x="urn:example:wrap">"#, "</x:wrap>", false),
+        (
+            r#"<x:wrap xmlns:x="urn:example:wrap" mc:Ignorable="x" mc:ProcessContent="x:wrap">"#,
+            "</x:wrap>",
+            false,
+        ),
+    ];
+    for (open, close, branch) in wrappers {
+        let wrap = |inner: &str| format!("{open}{inner}{close}");
+        // Each package, with the reason it is refused for when the wrapper is a branch (none: accepted) and when it is not.
+        let cases = [
+            // The content control that a block of properties belongs to.
+            (
+                format!(
+                    "<w:sdt><w:sdtPr>{BINDING}</w:sdtPr>{}{CONTENT}</w:sdt>",
+                    wrap("<w:sdtPr><w:picture/></w:sdtPr>")
+                ),
+                Some(Rejection::ControlBlocks),
+                Rejection::ControlBlocks,
+            ),
+            (
+                format!("<w:p>{}</w:p>", wrap("<w:sdtPr><w:text/></w:sdtPr>")),
+                Some(Rejection::ControlBlocks),
+                Rejection::ControlBlocks,
+            ),
+            // What stands beside a binding in a block of properties.
+            (
+                format!(
+                    "<w:sdt><w:sdtPr>{}<w:picture/></w:sdtPr>{CONTENT}</w:sdt>",
+                    wrap(BINDING)
+                ),
+                Some(Rejection::BoundContent),
+                Rejection::BoundContent,
+            ),
+            // Whether a run, or a tracked change around runs, is part of a paragraph's content.
+            (
+                format!("<w:p>{}</w:p>", wrap(&format!("{BEGIN}{PAGE}{END}"))),
+                None,
+                Rejection::UnreadableField,
+            ),
+            (
+                format!(
+                    r#"<w:p>{}</w:p>"#,
+                    wrap(&format!(
+                        r#"<w:ins w:id="1" w:author="A">{BEGIN}{PAGE}{END}</w:ins>"#
+                    ))
+                ),
+                None,
+                Rejection::UnreadableField,
+            ),
+            (
+                wrap(&format!(
+                    r#"<w:del w:id="9" w:author="X"><w:p>{BEGIN}<w:r><w:delInstrText>PAGE</w:delInstrText></w:r>{END}</w:p></w:del>"#
+                )),
+                Some(Rejection::UnreadableField),
+                Rejection::UnreadableField,
+            ),
+            // A run that would put DATE in front of DDEAUTO, in the paragraph and inside another run.
+            (
+                format!("<w:p>{BEGIN}{}<w:r>{DDE}</w:r>{END}</w:p>", wrap(MASK)),
+                Some(Rejection::UnreadableField),
+                Rejection::UnreadableField,
+            ),
+            (
+                format!("<w:p>{BEGIN}<w:r>{}{DDE}</w:r>{END}</w:p>", wrap(MASK)),
+                Some(Rejection::UnreadableField),
+                Rejection::UnreadableField,
+            ),
+            // Field characters and instruction text as a run's content.
+            (
+                format!(
+                    "<w:p><w:r>{}</w:r>{PAGE}{END}</w:p>",
+                    wrap(r#"<w:fldChar w:fldCharType="begin"/>"#)
+                ),
+                Some(Rejection::UnreadableField),
+                Rejection::UnreadableField,
+            ),
+            (
+                format!(
+                    "<w:p>{BEGIN}<w:r>{}</w:r>{END}</w:p>",
+                    wrap("<w:instrText>PAGE</w:instrText>")
+                ),
+                Some(Rejection::UnreadableField),
+                Rejection::UnreadableField,
+            ),
+            // A field that runs into the element.
+            (
+                format!("<w:p>{BEGIN}{PAGE}{}</w:p>", wrap(END)),
+                Some(Rejection::SplitField),
+                Rejection::UnreadableField,
+            ),
+        ];
+        for (paragraph, in_branch, elsewhere) in cases {
+            let found = reasons(&body(&paragraph));
+            match if branch { in_branch } else { Some(elsewhere) } {
+                None => assert!(found.is_empty(), "{paragraph}: refused: {found:?}"),
+                Some(reason) => assert!(
+                    found.contains(&reason),
+                    "{paragraph}: {reason:?} expected, found {found:?}"
+                ),
+            }
+            assert_eq!(
+                found.contains(&Rejection::ProcessContent),
+                open.contains("ProcessContent"),
+                "{paragraph}: {found:?}"
+            );
+        }
+    }
 }
 
 #[test]

@@ -9,7 +9,7 @@
 //! - **Bytes outside the package** ([`container`]): the first local file header must be at offset 0, the entries must follow one another without a gap up to the central directory, the central directory must run without a gap up to the end records, and the end records must end the file. ZIP comments, a central directory signature and ZIP64 extensible data, which hold any bytes and which no `.docx` needs, are refused too.
 //! - **What the scanner refuses**: a file larger than the limit, an OLE compound file, a package that bayan-opc refuses, a template, a macro-enabled document, a main part that is not WordprocessingML, a part that bayan-xml refuses.
 //! - **Parts and relationships** ([`kinds`]): every ZIP entry must be a part (or the content types stream, or a folder), every part must have a content type that the check knows to be inert, and every relationship, in every relationships part, must be internal, of a type that the check knows to be inert, and must name a part. Because Word finds parts by their relationships, not by their content types, a part that the check does not read must begin like a picture of the format that its content type declares, a relationship of a kind that Word reads as XML must lead to a part that the check reads, and a picture relationship must lead to a picture. Macros and VBA, embedded and linked objects, ActiveX controls, altChunk, embedded fonts, digital signatures, add-ins, printer settings, mail-merge data, subdocuments and frames, SVG pictures, metafiles (EMF and WMF), BMP and TIFF pictures and every unknown kind fall here.
-//! - **Markup** ([`markup`]): every XML part is read, and elements that embed or link objects, controls, altChunk, subdocuments, frames, attached templates, transforms for saving, mail-merge settings, schema libraries, macro bindings, embedded fonts, signature lines, online videos, content that Word fills in from custom XML data with more than plain text, and content controls with more than one block of properties are refused, as are links to outside addresses written in VML or DrawingML, and parts that write a namespace under both its Transitional and its Strict name.
+//! - **Markup** ([`markup`]): every XML part is read, and elements that embed or link objects, controls, altChunk, subdocuments, frames, attached templates, transforms for saving, mail-merge settings, schema libraries, macro bindings, embedded fonts, signature lines, online videos, content that Word fills in from custom XML data with more than plain text, content controls with more than one block of properties and blocks of properties outside a content control are refused, as are links to outside addresses written in VML or DrawingML, parts that write a namespace under both its Transitional and its Strict name, and parts that make Word read an element's content in its place (`mc:ProcessContent`).
 //! - **Fields** ([`fields`]): every field, simple or complex, in every part, in the current and the original version of its tracked changes and with every change shown, and in every branch of Markup Compatibility, is classified by its type, compared without regard to case; fields that fetch or run something, fields of types the check does not recognize, fields whose type another field produces, links to outside addresses, fields that run across a story or across markup that Word may leave out, fields whose type is written with anything but instruction text, and instruction text, field characters or runs anywhere but where Word reads them (instruction text and field characters as the content of a run that is part of a paragraph's content, runs nowhere inside run properties, field characters, instruction text or another run unless a barrier stands between) are refused.
 //! - **Policy** ([`policy`]): documents found at a path that contains "crash" or "fuzz", in any letter case, documents found where a source's test suite keeps exploit, crash or fuzzer samples, and private (T2) documents, even when their content passes every rule.
 //!
@@ -85,6 +85,8 @@ pub enum Rejection {
     PictureTarget,
     /// An XML part that writes a namespace under both its Transitional and its Strict name, which the check reads as one vocabulary and Word may not.
     MixedSpellings,
+    /// An XML part that uses Markup Compatibility's `mc:ProcessContent`, with which Word reads the content of the elements it names in their place, as their parent's content, where the check reads it inside them.
+    ProcessContent,
     /// Macros: a VBA project or its data, or customizations that bind keys, toolbars, ribbon controls or form fields to macros.
     Macros,
     /// An embedded or linked OLE object, or an embedded package.
@@ -97,7 +99,7 @@ pub enum Rejection {
     DataBinding,
     /// A content control of a kind that Word fills in, when it opens the document, from custom XML data with more than plain text, such as a picture control, whose picture the data gives where no rule sees it.
     BoundContent,
-    /// A content control with more than one block of properties, also through branches of Markup Compatibility: the specification does not say how a consumer reads two.
+    /// A content control with more than one block of properties, also through branches of Markup Compatibility and elements outside WordprocessingML, or a block of properties outside a content control: the specification does not say how a consumer reads them.
     ControlBlocks,
     /// Embedded fonts, or the setting that makes Word embed fonts.
     EmbeddedFonts,
@@ -163,6 +165,7 @@ impl Rejection {
             Self::UnreadTarget,
             Self::PictureTarget,
             Self::MixedSpellings,
+            Self::ProcessContent,
             Self::Macros,
             Self::EmbeddedObject,
             Self::ActiveX,
@@ -253,6 +256,9 @@ impl Rejection {
             Self::MixedSpellings => {
                 "an XML part that writes a namespace under both its Transitional and its Strict name, which the check reads as one and Word may not"
             }
+            Self::ProcessContent => {
+                "an XML part that makes Word read some elements' content in their place (Markup Compatibility's mc:ProcessContent), where the check reads it inside them"
+            }
             Self::Macros => {
                 "macros: a VBA project or its data, or customizations that bind keys, toolbars, ribbon controls or form fields to macros"
             }
@@ -270,7 +276,7 @@ impl Rejection {
                 "a content control of a kind that Word fills in from custom XML data with more than plain text when it opens the document, such as a picture control"
             }
             Self::ControlBlocks => {
-                "a content control with more than one block of properties, which the specification does not say how to read"
+                "a content control with more than one block of properties, or a block of properties outside a content control, which the specification does not say how to read"
             }
             Self::EmbeddedFonts => {
                 "embedded fonts, or the setting that makes Word embed fonts when it saves"

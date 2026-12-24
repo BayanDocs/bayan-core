@@ -1,6 +1,6 @@
 //! The safety check's rules for the XML of a part: the elements and attributes that embed, link, load or run something, and the fields ([`super::fields`]).
 //!
-//! Every XML part of the package is read with bayan-xml and every element is looked at, in every branch of Markup Compatibility and inside elements of namespaces the check does not know: unlike the tagger, which takes the branch that Word would take and skips unknown extensions, the check cannot know which branch Word takes or which content Word processes (`mc:ProcessContent`), so it refuses whatever any of them holds. Elements are recognized by their namespace, in its Transitional or Strict spelling ([`crate::scan::vocabulary`]), and their local name, which XML compares exactly. A part must write each namespace that has both under one of them only ([`SPELLINGS`]): Word may read only the name that the part's conformance class uses, so that markup under the other, such as instruction text, would be markup that the check reads and Word does not.
+//! Every XML part of the package is read with bayan-xml and every element is looked at, in every branch of Markup Compatibility and inside elements of namespaces the check does not know: unlike the tagger, which takes the branch that Word would take and skips unknown extensions, the check cannot know which branch Word takes or which elements Word removes, so it refuses whatever any of them holds. Markup Compatibility can also make Word read the content of an element in the element's place, as its parent's content (`mc:ProcessContent`, ECMA-376 Part 3 §7.3 and §9.2), which would let the rules that look at an element's surroundings read it otherwise than Word, so a part that asks for it is refused. Every element that the check reads therefore stands, for Word, where the check reads it, inside a branch that Word reads in place of its `mc:AlternateContent` if it takes that branch, or inside an element outside WordprocessingML, which Word reads as itself, removes with all its content or refuses. The rules that look at an element's surroundings read a branch in place, as Word reads the branch it takes, and an element outside WordprocessingML as an element of its own: a run in one is no paragraph's content, a field may not cross either, and a block of content control properties belongs to its nearest WordprocessingML ancestor, whatever stands between. Elements are recognized by their namespace, in its Transitional or Strict spelling ([`crate::scan::vocabulary`]), and their local name, which XML compares exactly. A part must write each namespace that has both under one of them only ([`SPELLINGS`]): Word may read only the name that the part's conformance class uses, so that markup under the other, such as instruction text, would be markup that the check reads and Word does not.
 //!
 //! The elements the check refuses, wherever they are:
 //!
@@ -17,7 +17,9 @@
 //! - online videos (`wp15:webVideoPr`), which embed a web page;
 //! - content that Word fills in from custom XML data when it opens the document, where the check cannot see it: Word 2013's data binding (`w15:dataBinding`), with which Word fills a rich text content control from an escaped, flattened WordprocessingML document stored in a custom XML part ([MS-DOCX] §2.5.1.6), and the older `w:dataBinding` on a content control of any kind but those that Word fills in with plain text or a check box's state ([`BOUND`]), such as a picture control, whose picture the bound data gives (ECMA-376 Part 1 §17.5.2.6);
 //!
-//! and the attributes that link to an address outside the document without a relationship: `href` and `src` on VML elements and `o:href` and `o:althref`, and a non-empty `action` on DrawingML's hyperlinks (`a:hlinkClick`, `a:hlinkHover`, `a:hlinkMouseOver`).
+//! and the attributes that link to an address outside the document without a relationship: `href` and `src` on VML elements and `o:href` and `o:althref`, and a non-empty `action` on DrawingML's hyperlinks (`a:hlinkClick`, `a:hlinkHover`, `a:hlinkMouseOver`); and `mc:ProcessContent` (above).
+//!
+//! A content control has one block of properties: a second one, also in a branch or behind another element outside WordprocessingML, and a block whose nearest WordprocessingML ancestor is not a content control, are refused, so that a binding in one block cannot stand apart from the kind of control in another.
 //!
 //! For the fields ([`super::fields`]), every element is a barrier except those through which a field may run because Word reads their content in place, in the same story: the part roots, the body, paragraphs, runs, tracked changes, hyperlinks, smart tags, custom XML markup and bidirectional embeddings ([`THROUGH`]). Instruction text and field characters count only where Word reads them, as a run's content, `w:instrText` outside deletions and `w:delInstrText` inside one, and a run only where runs stand, as a paragraph's content ([`PARAGRAPH_CONTENT`]) and not in run properties, field characters, instruction text or another run unless a barrier such as a text box stands between; anywhere else they are refused. Elements inside instruction text are refused, and so is every element but those of [`IN_TYPE`] where a field's type is still being read.
 //!
@@ -199,10 +201,12 @@ enum Place {
     Control,
     /// An element that holds a paragraph's content ([`PARAGRAPH_CONTENT`]).
     Content,
-    /// A branch of Markup Compatibility (`mc:AlternateContent`, `mc:Choice`, `mc:Fallback`), which Word removes before it reads the markup.
+    /// A branch of Markup Compatibility (`mc:AlternateContent`, `mc:Choice`, `mc:Fallback`), which Word replaces with the content of the branch it takes before it reads the markup.
     Branch,
-    /// Any other element.
+    /// Any other WordprocessingML element.
     Other,
+    /// Any other element outside WordprocessingML: Word reads it as itself if it knows its namespace, removes it with all its content if the namespace is ignorable and unknown to it, and otherwise refuses the document, but never reads its content in its place, because the check refuses `mc:ProcessContent`.
+    Foreign,
 }
 
 /// Where an element stands ([`Place`]), by its vocabulary and local name.
@@ -211,8 +215,9 @@ fn place(ns: Option<Ns>, local: &str) -> Place {
         (Some(Ns::W), "p") => Place::Paragraph,
         (Some(Ns::W), "sdt") => Place::Control,
         (Some(Ns::W), local) if PARAGRAPH_CONTENT.binary_search(&local).is_ok() => Place::Content,
+        (Some(Ns::W), _) => Place::Other,
         (Some(Ns::Mc), "AlternateContent" | "Choice" | "Fallback") => Place::Branch,
-        _ => Place::Other,
+        _ => Place::Foreign,
     }
 }
 
@@ -304,7 +309,7 @@ impl<'r> Markup<'r> {
 
     /// Notes an element within content control properties: a data binding at any depth binds every control whose properties enclose it, and a child of the innermost properties that may not stand beside data binding counts as more.
     fn control_property(&mut self, depth: usize, ns: Option<Ns>, local: &str) {
-        // Word applies Markup Compatibility before it reads the properties, so a binding in a branch of alternate content or in an element whose content Word processes (`mc:ProcessContent`) binds the control as a direct child does. Such a wrapper is a child outside BOUND, so a wrapped binding is refused.
+        // Word applies Markup Compatibility before it reads the properties, so a binding in a branch of alternate content or in an element whose content Word processes (`mc:ProcessContent`, which is refused on its own too) binds the control as a direct child does. Such a wrapper is a child outside BOUND, so a wrapped binding is refused.
         if ns == Some(Ns::W) && local == "dataBinding" {
             for control in &mut self.controls {
                 control.bound = true;
@@ -325,13 +330,13 @@ impl<'r> Markup<'r> {
         }
     }
 
-    /// A block of properties (`w:sdtPr`) starts: one of a content control (its parent, or through branches of Markup Compatibility, which Word removes first) that already has one is refused, because a content control has one block of properties (ECMA-376 Part 1 §17.5.2) and the specification does not say how a consumer reads two, so that a binding in one block and the kind of control in another cannot escape [`Markup::judge`].
+    /// A block of properties (`w:sdtPr`) starts. It belongs to the content control that is its nearest WordprocessingML ancestor, whatever branches of Markup Compatibility and other elements outside WordprocessingML stand between: Word reads a branch's content in its place and removes or keeps the others, so the check counts at least the blocks that Word reads (it refuses `mc:ProcessContent`, the one way to make Word read an element's content in its place, on its own). A content control has one block of properties (ECMA-376 Part 1 §17.5.2), and the specification does not say how a consumer reads two, or one outside a content control, so both are refused: a binding in one block and the kind of control in another cannot escape [`Markup::judge`].
     fn properties_block(&mut self) {
         let owner = self
             .places
             .iter()
             .rev()
-            .find(|place| **place != Place::Branch);
+            .find(|place| !matches!(place, Place::Branch | Place::Foreign));
         if owner == Some(&Place::Control)
             && let Some(blocks) = self.blocks.last_mut()
         {
@@ -339,6 +344,8 @@ impl<'r> Markup<'r> {
             if *blocks > 1 {
                 self.refuse(Rejection::ControlBlocks);
             }
+        } else {
+            self.refuse(Rejection::ControlBlocks);
         }
     }
 
@@ -608,6 +615,12 @@ impl Handler for Markup<'_> {
         self.spelling(name.namespace);
         for (attribute, _) in start.attributes() {
             self.spelling(attribute.namespace);
+            // With `mc:ProcessContent`, Word removes the elements it names and reads their content in their place, as their parent's content (ECMA-376 Part 3 §7.3 and §9.2), while the check reads it inside them: the rules that look at an element's surroundings, such as which content control a block of properties belongs to or whether a run is part of a paragraph's content, would read it otherwise than Word.
+            if attribute.local == "ProcessContent"
+                && namespace(attribute.namespace).is_some_and(|(ns, _)| ns == Ns::Mc)
+            {
+                self.refuse(Rejection::ProcessContent);
+            }
         }
         let ns = namespace(name.namespace).map(|(ns, _)| ns);
         let depth = self.frames.len();
