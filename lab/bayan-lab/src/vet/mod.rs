@@ -8,7 +8,7 @@
 //!
 //! - **Bytes outside the package** ([`container`]): the first local file header must be at offset 0, the entries must follow one another without a gap up to the central directory, the central directory must run without a gap up to the end records, and the end records must end the file. ZIP comments, a central directory signature and ZIP64 extensible data, which hold any bytes and which no `.docx` needs, are refused too.
 //! - **What the scanner refuses**: a file larger than the limit, an OLE compound file, a package that bayan-opc refuses, a template, a macro-enabled document, a main part that is not WordprocessingML, a part that bayan-xml refuses.
-//! - **Parts and relationships** ([`kinds`]): every ZIP entry must be a part (or the content types stream, or a folder), every part must have a content type that the check knows to be inert, and every relationship, in every relationships part, must be internal, of a type that the check knows to be inert, and must name a part. Macros and VBA, embedded and linked objects, ActiveX controls, altChunk, embedded fonts, digital signatures, add-ins, printer settings, mail-merge data, subdocuments and frames, SVG pictures and every unknown kind fall here.
+//! - **Parts and relationships** ([`kinds`]): every ZIP entry must be a part (or the content types stream, or a folder), every part must have a content type that the check knows to be inert, and every relationship, in every relationships part, must be internal, of a type that the check knows to be inert, and must name a part. Because Word finds parts by their relationships, not by their content types, a part that the check does not read must hold a picture in a format the check accepts, by its own bytes, and a relationship of a kind that Word reads as XML must lead to a part that the check reads. Macros and VBA, embedded and linked objects, ActiveX controls, altChunk, embedded fonts, digital signatures, add-ins, printer settings, mail-merge data, subdocuments and frames, SVG pictures and every unknown kind fall here.
 //! - **Markup** ([`markup`]): every XML part is read, and elements that embed or link objects, controls, altChunk, subdocuments, frames, mail-merge settings, schema libraries, macro bindings, embedded fonts, signature lines, online videos and content that Word fills in from custom XML data are refused, as are links to outside addresses written in VML or DrawingML.
 //! - **Fields** ([`fields`]): every field, simple or complex, in every part, in the current and the original version of its tracked changes and with every change shown, and in every branch of Markup Compatibility, is classified by its type, compared without regard to case; fields that fetch or run something, fields of types the check does not recognize, fields whose type another field produces, links to outside addresses, fields that run across a story or across markup that Word may leave out, and fields whose type is written with anything but instruction text are refused.
 //! - **Policy** ([`policy`]): documents found at a path that contains "crash" or "fuzz", in any letter case, documents found where a source's test suite keeps exploit, crash or fuzzer samples, and private (T2) documents, even when their content passes every rule.
@@ -71,12 +71,16 @@ pub enum Rejection {
     EntryNotPart,
     /// A part of a kind the check does not know to be inert.
     UnacceptedPart,
+    /// A part that the check does not read whose bytes are not a picture in a format that the check accepts, whatever its content type says.
+    NotAPicture,
     /// A relationship of a type the check does not know to be inert.
     UnacceptedRelationship,
     /// A relationship to a target outside the package (`TargetMode="External"`).
     ExternalRelationship,
     /// An internal relationship whose target is not a part name.
     UnresolvableTarget,
+    /// A relationship of a kind that Word reads as XML whose target is not an XML part that the check reads.
+    UnreadTarget,
     /// Macros: a VBA project or its data, or customizations that bind keys, toolbars, ribbon controls or form fields to macros.
     Macros,
     /// An embedded or linked OLE object, or an embedded package.
@@ -140,9 +144,11 @@ impl Rejection {
             Self::ZipFreeFormBytes,
             Self::EntryNotPart,
             Self::UnacceptedPart,
+            Self::NotAPicture,
             Self::UnacceptedRelationship,
             Self::ExternalRelationship,
             Self::UnresolvableTarget,
+            Self::UnreadTarget,
             Self::Macros,
             Self::EmbeddedObject,
             Self::ActiveX,
@@ -210,6 +216,9 @@ impl Rejection {
             }
             Self::EntryNotPart => "a ZIP entry that is not a part of the package",
             Self::UnacceptedPart => "a part of a kind that the check does not know to be inert",
+            Self::NotAPicture => {
+                "a part that the check does not read whose bytes are not a picture in a format that the check accepts"
+            }
             Self::UnacceptedRelationship => {
                 "a relationship of a type that the check does not know to be inert"
             }
@@ -217,6 +226,9 @@ impl Rejection {
                 "a relationship to a target outside the package (TargetMode=\"External\")"
             }
             Self::UnresolvableTarget => "an internal relationship whose target is not a part name",
+            Self::UnreadTarget => {
+                "a relationship of a kind that Word reads as XML whose target is not an XML part that the check reads"
+            }
             Self::Macros => {
                 "macros: a VBA project or its data, or customizations that bind keys, toolbars, ribbon controls or form fields to macros"
             }
@@ -364,9 +376,13 @@ fn relationships(package: &bayan_opc::Package<'_>, reasons: &mut BTreeSet<Reject
             if let Some(reason) = kind.reason() {
                 reasons.insert(reason);
             }
-            // A target that names a part the package does not have is harmless (Word finds nothing there), but a target that names no part at all, such as a path to another computer, is not one the check can follow.
+            // A target that names no part at all, such as a path to another computer, is not one the check can follow. A picture's target that names a part the package does not have is harmless (Word finds nothing there), but Word reads the target of every other accepted kind as XML, so it must be a part that the check reads.
             match relationship.resolve(&source) {
-                Ok(Target::Part(_)) => {}
+                Ok(Target::Part(target)) => {
+                    if kind == kinds::RelationshipKind::Xml && !reads_as_xml(package, &target) {
+                        reasons.insert(Rejection::UnreadTarget);
+                    }
+                }
                 Ok(Target::External(_)) | Err(_) => {
                     reasons.insert(Rejection::UnresolvableTarget);
                 }
@@ -375,7 +391,25 @@ fn relationships(package: &bayan_opc::Package<'_>, reasons: &mut BTreeSet<Reject
     }
 }
 
-/// Every part: a content type the check accepts, and for XML parts, markup and fields the check accepts.
+/// Whether the package has the part `name` and the check reads it as XML, by its content type.
+fn reads_as_xml(package: &bayan_opc::Package<'_>, name: &PartName) -> bool {
+    package.contains(name)
+        && !name.is_relationships_part()
+        && package
+            .content_type(name)
+            .map(str::to_ascii_lowercase)
+            .is_some_and(|content_type| kinds::part(&content_type).is_xml())
+}
+
+/// The reason for a part that cannot be read.
+fn unreadable(error: &bayan_opc::Error) -> Rejection {
+    match error {
+        bayan_opc::Error::Package(PackageError::PartNotFound) => Rejection::MissingPart,
+        _ => Rejection::PackageRefused,
+    }
+}
+
+/// Every part: a content type the check accepts; for XML parts, markup and fields the check accepts; for every other part, the bytes of a picture.
 fn parts(package: &bayan_opc::Package<'_>, limits: &Limits, reasons: &mut BTreeSet<Rejection>) {
     let mut reads = 0_usize;
     for part in package.parts() {
@@ -394,6 +428,16 @@ fn parts(package: &bayan_opc::Package<'_>, limits: &Limits, reasons: &mut BTreeS
             continue;
         }
         if !kind.is_xml() {
+            // Word finds a part by the relationship that leads to it, so a part that the check does not read must be one that no reader could take for XML: a picture in a format the check accepts, by its own bytes, whatever its content type says.
+            match package.read_part(part) {
+                Ok(bytes) if kinds::is_accepted_picture(&bytes) => {}
+                Ok(_) => {
+                    reasons.insert(Rejection::NotAPicture);
+                }
+                Err(error) => {
+                    reasons.insert(unreadable(&error));
+                }
+            }
             continue;
         }
         reads += 1;
@@ -404,10 +448,7 @@ fn parts(package: &bayan_opc::Package<'_>, limits: &Limits, reasons: &mut BTreeS
         let bytes = match package.read_part(part) {
             Ok(bytes) => bytes,
             Err(error) => {
-                reasons.insert(match error {
-                    bayan_opc::Error::Package(PackageError::PartNotFound) => Rejection::MissingPart,
-                    _ => Rejection::PackageRefused,
-                });
+                reasons.insert(unreadable(&error));
                 continue;
             }
         };

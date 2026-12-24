@@ -1224,6 +1224,96 @@ fn digital_signatures_and_signature_lines() {
 
 // Other parts, relationships and markup.
 
+/// The first bytes of a PNG and of a JPEG picture: the check reads no further.
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+const JPEG: &[u8] = b"\xff\xd8\xff\xe0";
+
+#[test]
+fn a_part_is_judged_by_what_word_reads_not_by_its_label() {
+    // The security review of bayan-core#66: a header holding a DDEAUTO field, related to the document as a header but declared as a PNG picture, which the check would not read.
+    let header = format!(r#"<w:hdr {STORY}>{}</w:hdr>"#, complex(&["DDEAUTO x y"]));
+    let with_header = |content_type: &str| {
+        Docx::new(r#"<w:p/><w:sectPr><w:headerReference w:type="default" r:id="rId1"/></w:sectPr>"#)
+            .typed_part(
+                "word/document.xml",
+                "word/header1.xml",
+                &rel::of("header"),
+                content_type,
+                header.as_bytes(),
+            )
+            .bytes()
+    };
+    let disguised = with_header("image/png");
+    scan(&disguised, &Limits::DEFAULT).unwrap();
+    assert_eq!(
+        reasons(&disguised),
+        BTreeSet::from([Rejection::NotAPicture, Rejection::UnreadTarget])
+    );
+    // Declared as a header, it is read, and its field is refused.
+    assert_refused(&with_header(HEADER_TYPE), Rejection::ActiveField("DDEAUTO"));
+    // A picture part whose bytes are no picture the check accepts, whatever relationship leads to it, or none.
+    let picture = |bytes: &[u8]| {
+        Docx::new("<w:p/>")
+            .typed_part(
+                "word/document.xml",
+                "word/media/image1.png",
+                &rel::of("image"),
+                "image/png",
+                bytes,
+            )
+            .bytes()
+    };
+    for bytes in [
+        &b"<w:hdr/>"[..],
+        b"\xef\xbb\xbf<?xml version=\"1.0\"?><x/>",
+        b"",
+        b"PK\x03\x04",
+    ] {
+        assert_refused_only(&picture(bytes), Rejection::NotAPicture);
+    }
+    let loose = Docx::new("<w:p/>").loose_part("word/media/loose.png", "image/png", b"<x/>");
+    assert_refused_only(&loose.bytes(), Rejection::NotAPicture);
+    // A genuine picture under another picture's content type is still a picture.
+    assert_accepted(&picture(JPEG));
+    assert_accepted(&picture(PNG));
+    // A relationship of a kind that Word reads as XML must lead to a part that the check reads: not to a picture, nor to a part that is not there.
+    let data_to_picture = Docx::new("<w:p/>").typed_part(
+        "word/document.xml",
+        "word/media/image1.png",
+        &rel::of("customXml"),
+        "image/png",
+        PNG,
+    );
+    assert_refused_only(&data_to_picture.bytes(), Rejection::UnreadTarget);
+    // A header that is a picture: the scanner, which follows the relationship, already refuses it.
+    let header_to_picture = Docx::new("<w:p/>").typed_part(
+        "word/document.xml",
+        "word/media/image1.png",
+        &rel::of("header"),
+        "image/png",
+        PNG,
+    );
+    assert_refused_only(&header_to_picture.bytes(), Rejection::XmlRefused);
+    for rel_type in [
+        rel::of("styles"),
+        rel::of("header"),
+        rel::of("customXml"),
+        ms::PEOPLE.to_owned(),
+    ] {
+        let missing =
+            Docx::new("<w:p/>").relationship("word/document.xml", &rel_type, "missing.xml", false);
+        assert_refused_only(&missing.bytes(), Rejection::UnreadTarget);
+    }
+    // A picture's relationship to a part that is not there is harmless: Word finds nothing.
+    let missing = Docx::new("<w:p/>").relationship(
+        "word/document.xml",
+        &rel::of("image"),
+        "media/missing.png",
+        false,
+    );
+    assert_accepted(&missing.bytes());
+}
+
 #[test]
 fn parts_of_kinds_the_check_does_not_accept() {
     let part = |content_type: &str| {
@@ -1233,7 +1323,7 @@ fn parts_of_kinds_the_check_does_not_accept() {
                 "word/media/item.bin",
                 &rel::of("image"),
                 content_type,
-                b"x",
+                PNG,
             )
             .bytes()
     };
@@ -1244,7 +1334,7 @@ fn parts_of_kinds_the_check_does_not_accept() {
     assert_refused_only(&part("image/png; charset=x"), Rejection::UnacceptedPart);
     assert_refused_only(&part("model/gltf-binary"), Rejection::UnacceptedPart);
     assert_accepted(&part("image/png"));
-    assert_accepted(&part("IMAGE/x-EMF"));
+    assert_accepted(&part("IMAGE/PNG"));
     let add_in = Docx::new("<w:p/>").typed_part("", "word/webextensions/webextension1.xml", ms::WEB_EXTENSION, "application/vnd.ms-office.webextension+xml", b"<we:webextension xmlns:we=\"http://schemas.microsoft.com/office/webextensions/webextension/2010/11\"/>");
     assert_refused_only(&add_in.bytes(), Rejection::WebExtension);
     let printer = Docx::new("<w:p/>").typed_part(

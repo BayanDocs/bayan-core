@@ -219,11 +219,39 @@ pub fn part(content_type: &str) -> PartKind {
     }
 }
 
+/// Whether `bytes` begin with the signature of a picture format that the check accepts: PNG, JPEG, GIF, BMP, TIFF, JPEG XR, EMF or WMF. None of them can begin an XML document, which starts with `<`, white space or a byte order mark, so no reader can take such a part for XML.
+#[must_use]
+pub fn is_accepted_picture(bytes: &[u8]) -> bool {
+    const SIGNATURES: [&[u8]; 12] = [
+        b"\x89PNG\r\n\x1a\n",
+        b"\xFF\xD8\xFF",
+        b"GIF87a",
+        b"GIF89a",
+        b"BM",
+        b"II*\x00",
+        b"MM\x00*",
+        // JPEG XR (HD Photo, ITU-T T.832 Annex A): "II", 0xBC and the version.
+        b"II\xBC\x00",
+        b"II\xBC\x01",
+        // WMF: the placeable header's key, or a metafile header in memory or on disk with its size of 9 words ([MS-WMF] 2.3.2).
+        b"\xD7\xCD\xC6\x9A",
+        b"\x01\x00\x09\x00",
+        b"\x02\x00\x09\x00",
+    ];
+    // EMF: the header record (type 1) with the signature " EMF" at offset 40 ([MS-EMF] 2.3.4.2).
+    let emf = bytes.starts_with(b"\x01\x00\x00\x00") && bytes.get(40..44) == Some(&b" EMF"[..]);
+    emf || SIGNATURES
+        .iter()
+        .any(|signature| bytes.starts_with(signature))
+}
+
 /// What the check does with a relationship, by its type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RelationshipKind {
-    /// An inert relationship to a part.
-    Accepted,
+    /// An inert relationship to a part that Word reads as XML: its target must be a part that the check reads.
+    Xml,
+    /// An inert relationship to a picture: `image`, `hdphoto` or the thumbnail.
+    Picture,
     /// A relationship the check refuses, for this reason, whatever its target.
     Refused(Rejection),
     /// A relationship that a valid document has only to targets outside the package: a hyperlink or an attached template. Its target mode decides the reason.
@@ -237,7 +265,7 @@ impl RelationshipKind {
     #[must_use]
     pub const fn reason(self) -> Option<Rejection> {
         match self {
-            Self::Accepted => None,
+            Self::Xml | Self::Picture => None,
             Self::Refused(reason) => Some(reason),
             Self::OutsideOnly | Self::Unknown => Some(Rejection::UnacceptedRelationship),
         }
@@ -248,7 +276,7 @@ impl RelationshipKind {
     pub const fn external_reason(self) -> Option<Rejection> {
         match self {
             Self::Refused(reason) => Some(reason),
-            Self::Accepted | Self::OutsideOnly | Self::Unknown => None,
+            Self::Xml | Self::Picture | Self::OutsideOnly | Self::Unknown => None,
         }
     }
 }
@@ -383,6 +411,24 @@ const REFUSED_FULL: [(&str, Rejection); 12] = [
 /// Relationship types that valid documents have only to targets outside the package, by their name after [`TRANSITIONAL`] or [`STRICT`].
 const OUTSIDE_ONLY: [&str; 2] = ["attachedTemplate", "hyperlink"];
 
+/// The accepted relationship types that lead to pictures, written out in full and sorted; every other accepted type leads to a part that Word reads as XML.
+const PICTURE_TYPES: [&str; 5] = [
+    "http://purl.oclc.org/ooxml/officeDocument/relationships/image",
+    "http://purl.oclc.org/ooxml/officeDocument/relationships/metadata/thumbnail",
+    "http://schemas.microsoft.com/office/2007/relationships/hdphoto",
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image",
+    "http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail",
+];
+
+/// An accepted relationship type: to a picture, or to a part that Word reads as XML.
+fn accepted(relationship_type: &str) -> RelationshipKind {
+    if PICTURE_TYPES.binary_search(&relationship_type).is_ok() {
+        RelationshipKind::Picture
+    } else {
+        RelationshipKind::Xml
+    }
+}
+
 /// What the check does with a relationship of type `relationship_type`, compared exactly.
 #[must_use]
 pub fn relationship(relationship_type: &str) -> RelationshipKind {
@@ -391,7 +437,7 @@ pub fn relationship(relationship_type: &str) -> RelationshipKind {
         .or_else(|| relationship_type.strip_prefix(STRICT));
     if let Some(name) = office {
         if ACCEPTED_OFFICE.binary_search(&name).is_ok() {
-            return RelationshipKind::Accepted;
+            return accepted(relationship_type);
         }
         if let Ok(index) = REFUSED_OFFICE.binary_search_by(|(known, _)| known.cmp(&name))
             && let Some(&(_, reason)) = REFUSED_OFFICE.get(index)
@@ -407,7 +453,7 @@ pub fn relationship(relationship_type: &str) -> RelationshipKind {
         .any(|(prefix, name)| relationship_type.strip_prefix(prefix) == Some(name))
         || ACCEPTED_FULL.binary_search(&relationship_type).is_ok()
     {
-        return RelationshipKind::Accepted;
+        return accepted(relationship_type);
     }
     if let Ok(index) = REFUSED_FULL.binary_search_by(|(known, _)| known.cmp(&relationship_type))
         && let Some(&(_, reason)) = REFUSED_FULL.get(index)
@@ -430,6 +476,14 @@ mod tests {
         assert!(ACCEPTED_FULL.windows(2).all(|pair| pair[0] < pair[1]));
         assert!(REFUSED_OFFICE.windows(2).all(|pair| pair[0].0 < pair[1].0));
         assert!(REFUSED_FULL.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        assert!(PICTURE_TYPES.windows(2).all(|pair| pair[0] < pair[1]));
+        for picture in PICTURE_TYPES {
+            assert_eq!(
+                relationship(picture),
+                RelationshipKind::Picture,
+                "{picture}"
+            );
+        }
         for list in [&XML[..], &PICTURES[..]] {
             assert!(
                 list.iter()
@@ -459,12 +513,45 @@ mod tests {
     }
 
     #[test]
+    fn pictures_are_recognized_by_their_signatures() {
+        for picture in [
+            &b"\x89PNG\r\n\x1a\n\x00"[..],
+            b"\xFF\xD8\xFF\xE0",
+            b"GIF89a",
+            b"GIF87a",
+            b"BM\x00\x00",
+            b"II*\x00",
+            b"MM\x00*",
+            b"II\xBC\x01",
+            b"\xD7\xCD\xC6\x9A",
+            b"\x01\x00\x09\x00\x00\x03",
+        ] {
+            assert!(is_accepted_picture(picture), "{picture:?}");
+        }
+        let mut emf = vec![1, 0, 0, 0];
+        emf.resize(40, 0);
+        emf.extend_from_slice(b" EMF");
+        assert!(is_accepted_picture(&emf));
+        for other in [
+            &b"<w:hdr/>"[..],
+            b"\xEF\xBB\xBF<?xml",
+            b"\xFF\xFE<\x00",
+            b" <x/>",
+            b"\x01\x00\x00\x00 EMF",
+            b"\x89PN",
+            b"",
+        ] {
+            assert!(!is_accepted_picture(other), "{other:?}");
+        }
+    }
+
+    #[test]
     fn relationship_types_are_compared_exactly() {
         let styles = format!("{TRANSITIONAL}styles");
-        assert_eq!(relationship(&styles), RelationshipKind::Accepted);
+        assert_eq!(relationship(&styles), RelationshipKind::Xml);
         assert_eq!(
             relationship(&format!("{STRICT}styles")),
-            RelationshipKind::Accepted
+            RelationshipKind::Xml
         );
         assert_eq!(
             relationship(&styles.to_ascii_lowercase()),
@@ -488,7 +575,7 @@ mod tests {
         );
         assert_eq!(
             relationship(&format!("{TRANSITIONAL}extended-properties")),
-            RelationshipKind::Accepted
+            RelationshipKind::Xml
         );
         assert_eq!(
             relationship(&format!("{TRANSITIONAL}extendedProperties")),
@@ -496,7 +583,11 @@ mod tests {
         );
         assert_eq!(
             relationship(&format!("{STRICT}extendedProperties")),
-            RelationshipKind::Accepted
+            RelationshipKind::Xml
+        );
+        assert_eq!(
+            relationship(&format!("{TRANSITIONAL}image")),
+            RelationshipKind::Picture
         );
         for (name, _) in REFUSED_OFFICE {
             assert!(!ACCEPTED_OFFICE.contains(&name), "{name}");
