@@ -911,6 +911,9 @@ fn fields_that_one_change_inserted_and_another_deleted_are_read() {
         );
         assert_refused(&body(&simple), Rejection::ActiveField(name));
     }
+    // The review of bayan-core#66: with insertions and deletions both shown, the pieces of a code can spell a type that neither version has. Inserted "DA", then "T", deleted "A ", then "E x" reads DATE with the changes accepted, TA with them rejected, and DATA with all markup.
+    let pieces = r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:ins w:id="1" w:author="A"><w:r><w:instrText>DA</w:instrText></w:r></w:ins><w:r><w:instrText>T</w:instrText></w:r><w:del w:id="2" w:author="A"><w:r><w:delInstrText xml:space="preserve">A </w:delInstrText></w:r></w:del><w:r><w:instrText xml:space="preserve">E x</w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
+    assert_refused(&body(pieces), Rejection::ActiveField("DATA"));
 }
 
 #[test]
@@ -1092,6 +1095,37 @@ fn instruction_text_counts_only_where_word_reads_it() {
     let deleted = r#"<w:p><w:del w:id="1" w:author="A"><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:delInstrText>PAGE</w:delInstrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:del></w:p>"#;
     assert_accepted(&body(deleted));
     assert_accepted(&body(&field_around(&instruction("PAGE"))));
+}
+
+#[test]
+fn the_reviews_placements_of_instruction_text_are_refused() {
+    // The review of bayan-core#66 (comment 8043126864), required fix 1: each put "PAGE " in front of an ordinary run with DDEAUTO, and the earlier check read the type PAGE. Its fifth case, WordprocessingML's Strict name in a Transitional part, is in `a_part_writes_each_namespace_under_one_name`.
+    let ddeauto = "<w:r><w:instrText>DDEAUTO x y</w:instrText></w:r>";
+    let begin = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r>"#;
+    let end = r#"<w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+    for paragraph in [
+        // (a) In run properties, in front of instruction text in the same run.
+        format!(
+            "<w:p>{begin}<w:r><w:rPr><w:instrText>PAGE </w:instrText></w:rPr><w:instrText>DDEAUTO x y</w:instrText></w:r>{end}</w:p>"
+        ),
+        // (b) Inside the field character that begins the field.
+        format!(
+            r#"<w:p><w:r><w:fldChar w:fldCharType="begin"><w:instrText>PAGE </w:instrText></w:fldChar></w:r>{ddeauto}{end}</w:p>"#
+        ),
+        // (c) Directly in the paragraph.
+        format!("<w:p>{begin}<w:instrText>PAGE </w:instrText>{ddeauto}{end}</w:p>"),
+        // (d) Deleted instruction text outside any deletion.
+        format!(
+            "<w:p>{begin}<w:r><w:delInstrText>PAGE </w:delInstrText></w:r>{ddeauto}{end}</w:p>"
+        ),
+    ] {
+        assert_refused(&body(&paragraph), Rejection::UnreadableField);
+    }
+    // The same field with its instruction text in runs is refused as DDEAUTO.
+    assert_refused_only(
+        &body(&format!("<w:p>{begin}{ddeauto}{end}</w:p>")),
+        Rejection::ActiveField("DDEAUTO"),
+    );
 }
 
 #[test]
