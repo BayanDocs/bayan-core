@@ -28,7 +28,7 @@ Both are tab-separated text files with a header line, sorted, one entry per line
 - [`approved.tsv`](approved.tsv): `sha256` and `tier` of every accepted document, sorted by SHA-256. It is in `lab/corpus/` rather than in `public/` because probes (LAB-005) and saved files (LAB-108) will join it.
 - [`public/rejected.tsv`](public/rejected.tsv): `sha256` and `reason`, one line for every reason of every rejected document, sorted by SHA-256 and then in the order of the reasons below. A rejected document gets every reason the check finds, not only the first, so that the report says everything that keeps it out.
 
-The public corpus v1 gives 1,079 approved and 174 rejected documents of 1,253.
+The public corpus v1 gives 1,038 approved and 215 rejected documents of 1,253.
 
 ## How it reads a document
 
