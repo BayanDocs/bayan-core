@@ -201,7 +201,7 @@ pub const OUTSIDE_WORLD: [Exemption; 7] = [
     Exemption {
         member: "crdt-workload",
         uses: Uses::Modules(&["std::fs", "std::time"]),
-        reason: "the CORE-004 spikes' shared workloads and measurements, which never ship: they measure durations (`std::time`) and read the process's memory use from /proc/self/status on Linux (`std::fs`); listed with whole modules, as a spike",
+        reason: "the workloads and measurements that the CORE-004 spikes shared, which never ship: they measure durations (`std::time`) and read the process's memory use from /proc/self/status on Linux (`std::fs`); listed with whole modules, as a spike",
     },
     Exemption {
         member: "text-pipeline",

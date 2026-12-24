@@ -1,4 +1,4 @@
-//! The synthetic documents the benchmarks load: the brief's full 500-page document in the BayanDocs model, and the text-with-marks-and-block-markers subset that the Automerge comparison builds identically.
+//! The synthetic documents the benchmarks load: the brief's full 500-page document in the BayanDocs model, and the text-with-marks-and-block-markers subset that the Automerge comparison built identically.
 
 use bayan_crdt::{Doc, PeerId, PropertyMap, Story, Value};
 use bayan_model::{AtomKind, EntityId, IdGenerator, encode_binding, marks, registry};
@@ -298,7 +298,7 @@ pub fn full(shape: &Shape) -> Result<(Doc, Contents), String> {
     Ok((doc, contents))
 }
 
-/// The subset of the Automerge comparison, built exactly as the Automerge benchmark builds it (same generator calls in the same order): the workload's paragraphs, each ending with a paragraph-end atom bound to a paragraph entity (`{"type": "paragraph"}`), bold and italic runs, and comments as `cmt:<id>` marks only. Committed every 100 paragraphs and every 100 comments.
+/// The subset of the Automerge comparison, built exactly as the Automerge benchmark built it (same generator calls in the same order): the workload's paragraphs, each ending with a paragraph-end atom bound to a paragraph entity (`{"type": "paragraph"}`), bold and italic runs, and comments as `cmt:<id>` marks only. Committed every 100 paragraphs and every 100 comments.
 ///
 /// # Errors
 ///
@@ -370,7 +370,7 @@ pub fn subset(shape: &Shape) -> Result<(Doc, Contents), String> {
     ))
 }
 
-/// The canonical text of the subset as stored: paragraph texts joined by line feeds (the text before every paragraph-end atom, without the atom). Equal to the workload's `canonical_text` when the document was built correctly, and to what the Automerge benchmark reads back.
+/// The canonical text of the subset as stored: paragraph texts joined by line feeds (the text before every paragraph-end atom, without the atom). Equal to the workload's `canonical_text` when the document was built correctly, and to what the Automerge benchmark read back.
 #[must_use]
 pub fn subset_text(doc: &Doc) -> String {
     let text = doc.main_story().text();

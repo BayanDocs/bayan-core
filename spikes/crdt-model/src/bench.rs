@@ -21,7 +21,7 @@ use crate::synthetic;
 pub enum Mode {
     /// The brief's full document in the BayanDocs model.
     Full,
-    /// The text-with-marks-and-block-markers subset shared with the Automerge comparison.
+    /// The text-with-marks-and-block-markers subset that the Automerge comparison shared.
     Subset,
 }
 
