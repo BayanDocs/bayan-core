@@ -128,7 +128,6 @@ TARGETS: Dict[str, Target] = {
         1,
         None,
         long_inputs=True,
-        parked="a problem reported privately in another project's code keeps it out of the automatic runs until a release of that project fixes it; the monthly dependency session runs it on each new version of Loro and removes this reason once it passes",
     ),
 }
 

@@ -819,7 +819,7 @@ mod tests {
 
     #[test]
     fn the_seeds_pass() {
-        // The target's own checks (`import_case`, `check_result`) on every seed, so that they run in CI while `crdt_import` is parked. No seed panics in Loro or poisons its document, so `check_poisoned` runs only when the target is fuzzed.
+        // The target's own checks (`import_case`, `check_result`) on every seed, so that they run in CI even while `crdt_import` is parked, as it was until DEP-2026-12. No seed panics in Loro or poisons its document, so `check_poisoned` runs only when the target is fuzzed.
         for seed in &corpus().seeds {
             import_case(seed);
         }
