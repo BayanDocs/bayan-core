@@ -66,10 +66,10 @@ env:
   # wasm-bindgen's command-line tool, which writes the module's JavaScript glue (released 2026-10-30). Must equal the wasm-bindgen crate in
   # Cargo.lock and WASM_BINDGEN_VERSION in scripts/dev-setup.sh, with the same checksum (an xtask test checks this, as for artifacts.yml).
   WASM_BINDGEN_VERSION: 0.2.130
-  # Chrome for Testing's headless shell for Linux x86-64 (released 2026-08-25), the same build and checksum as bayan-server's and bayan-web's
+  # Chrome for Testing's headless shell for Linux x86-64 (released 2026-12-15), the same build and checksum as bayan-server's and bayan-web's
   # scripts/dev-setup.sh: hashed from storage.googleapis.com and confirmed identical on npmmirror, a mirror run by another organization.
-  CHROME_VERSION: 153.0.8010.12
-  CHROME_SHA256: a9da028861a0cf789ff25c2fed45f5f1aaf969ed9247835b6a7821a4f7af9d1d
+  CHROME_VERSION: 161.0.8219.4
+  CHROME_SHA256: 5a72bbd73f9031eaca95a604d8e0c2a88286bf35109f2036928ca28c0152a430
 
 jobs:
   native:
