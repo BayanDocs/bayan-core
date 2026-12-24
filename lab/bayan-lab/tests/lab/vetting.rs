@@ -13,7 +13,9 @@ use bayan_lab::vet::{Rejection, vet};
 use bayan_opc::{PackageWriter, PartName, Relationship, RelationshipSource, TargetMode};
 use proptest::prelude::*;
 
-use crate::support::{DOCUMENT_TYPE, Docx, ZipEntry, ZipLayout, document_xml, rel, zip, zip_with};
+use crate::support::{
+    DOCUMENT_TYPE, Docx, ZipEntry, ZipLayout, document_xml, local_header, rel, zip, zip_with,
+};
 
 /// WordprocessingML's namespace declaration.
 const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
@@ -295,6 +297,70 @@ fn a_gap_between_entries() {
     let bytes = zip(&entries);
     scan(&bytes, &Limits::DEFAULT).unwrap();
     assert_refused_only(&bytes, Rejection::BytesOutsidePackage);
+}
+
+/// A local file header whose name field is `span` bytes long, so that its name runs over whatever follows it; nothing in it matches any entry.
+fn fake_local_header(span: usize) -> Vec<u8> {
+    let mut header = Vec::new();
+    header.extend_from_slice(&0x0403_4b50_u32.to_le_bytes());
+    header.extend_from_slice(&20_u16.to_le_bytes()); // version needed
+    header.extend_from_slice(&0_u16.to_le_bytes()); // flags: no data descriptor
+    header.extend_from_slice(&0_u16.to_le_bytes()); // method: stored
+    header.extend_from_slice(&0_u16.to_le_bytes()); // time
+    header.extend_from_slice(&0x21_u16.to_le_bytes()); // date
+    header.extend_from_slice(&[0; 12]); // checksum and sizes
+    header.extend_from_slice(&u16::try_from(span).unwrap().to_le_bytes());
+    header.extend_from_slice(&0_u16.to_le_bytes()); // extra field
+    assert_eq!(header.len(), 30);
+    header
+}
+
+#[test]
+fn a_fake_local_header_cannot_hide_bytes() {
+    // The security review of bayan-core#66: a fake local header whose name runs over hidden bytes and the real entry's local header up to its data. bayan-opc reads the real local header where the central directory says, so the scanner accepts the file.
+    let entries = rich().entries();
+    let first = local_header(&entries[0]).len();
+    let hidden = b"{\\rtf1 bytes that belong to no entry} ".repeat(1000);
+    let mut prefix = fake_local_header(hidden.len() + first);
+    prefix.extend_from_slice(&hidden);
+    let bytes = zip_with(
+        &entries,
+        &ZipLayout {
+            prefix,
+            ..ZipLayout::default()
+        },
+    );
+    scan(&bytes, &Limits::DEFAULT).unwrap();
+    assert_refused_only(&bytes, Rejection::BytesOutsidePackage);
+    // The same between the first entry and the second.
+    let second = local_header(&entries[1]).len();
+    let hidden = b"hidden between entries ".repeat(1000);
+    let mut between = fake_local_header(hidden.len() + second);
+    between.extend_from_slice(&hidden);
+    let bytes = zip_with(
+        &entries,
+        &ZipLayout {
+            between,
+            ..ZipLayout::default()
+        },
+    );
+    scan(&bytes, &Limits::DEFAULT).unwrap();
+    assert_refused_only(&bytes, Rejection::BytesOutsidePackage);
+}
+
+#[test]
+fn a_local_header_offset_in_a_zip64_extra_field_is_followed() {
+    // The first entry's central directory header gives its local header's offset (0) in the ZIP64 extra field, with the marker in the 32-bit field.
+    let mut entries = rich().entries();
+    let first = entries.get_mut(0).unwrap();
+    first.offset = Some(u32::MAX);
+    first.extra = vec![0x01, 0x00, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let bytes = zip(&entries);
+    scan(&bytes, &Limits::DEFAULT).unwrap();
+    assert_accepted(&bytes);
+    // An offset there that does not match where the entry is: bayan-opc refuses it.
+    entries.get_mut(0).unwrap().extra = vec![0x01, 0x00, 8, 0, 7, 0, 0, 0, 0, 0, 0, 0];
+    assert_refused(&zip(&entries), Rejection::PackageRefused);
 }
 
 #[test]
