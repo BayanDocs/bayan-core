@@ -1296,6 +1296,46 @@ fn content_that_word_fills_in_from_custom_xml_data() {
         );
         assert_accepted(&body(&control(&properties)));
     }
+    // The security re-check of bayan-core#66 (comment 8045002561), R2: Word applies Markup Compatibility before it reads the properties, so a binding behind it binds the control too, and the check at 5e27278 accepted each of these.
+    let wrapped = r#"<w:dataBinding w:xpath="/root/picture" w:storeItemID="{00000000-0000-0000-0000-000000000001}"/>"#;
+    let wrapping = |attributes: &str, children: &str| {
+        format!(
+            r#"<w:sdt><w:sdtPr{attributes}>{children}</w:sdtPr><w:sdtContent><w:p><w:r><w:t>x</w:t></w:r></w:p></w:sdtContent></w:sdt>"#
+        )
+    };
+    let process = r#" xmlns:x="urn:example:wrap" mc:Ignorable="x" mc:ProcessContent="x:wrap""#;
+    for paragraph in [
+        // The binding in a Choice, the picture beside it.
+        wrapping(
+            "",
+            &format!(
+                r#"<mc:AlternateContent><mc:Choice Requires="w14">{wrapped}</mc:Choice></mc:AlternateContent><w:picture/>"#
+            ),
+        ),
+        // The binding and the picture in a Choice.
+        wrapping(
+            "",
+            &format!(
+                r#"<mc:AlternateContent><mc:Choice Requires="w14">{wrapped}<w:picture/></mc:Choice></mc:AlternateContent>"#
+            ),
+        ),
+        // The binding in an ignorable element whose content Word processes.
+        wrapping(process, &format!("<x:wrap>{wrapped}</x:wrap><w:picture/>")),
+        // In a Fallback, beside a kind filled with plain text: any wrapper is refused with a binding.
+        wrapping(
+            "",
+            &format!(
+                r#"<mc:AlternateContent><mc:Choice Requires="w14"><w:text/></mc:Choice><mc:Fallback>{wrapped}</mc:Fallback></mc:AlternateContent><w:text/>"#
+            ),
+        ),
+    ] {
+        assert_refused(&body(&paragraph), Rejection::BoundContent);
+    }
+    // Both as direct children: refused, as before.
+    assert_refused_only(
+        &body(&wrapping("", &format!("{wrapped}<w:picture/>"))),
+        Rejection::BoundContent,
+    );
     // A bound control's properties are its own: a picture control inside its content is judged by its own properties.
     let nested = format!(
         r#"<w:sdt><w:sdtPr>{binding}<w:text/></w:sdtPr><w:sdtContent><w:p><w:sdt><w:sdtPr><w:picture/></w:sdtPr><w:sdtContent><w:r><w:t>x</w:t></w:r></w:sdtContent></w:sdt></w:p></w:sdtContent></w:sdt>"#

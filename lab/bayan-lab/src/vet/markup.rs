@@ -180,7 +180,7 @@ pub const BOUND: [&str; 18] = [
 struct Control {
     /// How many elements enclose the properties ([`Markup::frames`] when they began).
     depth: usize,
-    /// Whether Word fills the control in from custom XML data (`w:dataBinding`).
+    /// Whether Word fills the control in from custom XML data: a `w:dataBinding` anywhere within the properties, in every branch of Markup Compatibility and every wrapper.
     bound: bool,
     /// Whether the properties hold anything that may not stand beside data binding ([`BOUND`]).
     more: bool,
@@ -247,8 +247,14 @@ impl<'r> Markup<'r> {
         self.fields.finish(self.reasons);
     }
 
-    /// Notes a child of the innermost content control's properties, if the element at `depth` is one.
+    /// Notes an element within content control properties: a data binding at any depth binds every control whose properties enclose it, and a child of the innermost properties that may not stand beside data binding counts as more.
     fn control_property(&mut self, depth: usize, ns: Option<Ns>, local: &str) {
+        // Word applies Markup Compatibility before it reads the properties, so a binding in a branch of alternate content or in an element whose content Word processes (`mc:ProcessContent`) binds the control as a direct child does. Such a wrapper is a child outside BOUND, so a wrapped binding is refused.
+        if ns == Some(Ns::W) && local == "dataBinding" {
+            for control in &mut self.controls {
+                control.bound = true;
+            }
+        }
         let Some(control) = self.controls.last_mut() else {
             return;
         };
@@ -256,7 +262,6 @@ impl<'r> Markup<'r> {
             return;
         }
         match (ns, local) {
-            (Some(Ns::W), "dataBinding") => control.bound = true,
             (Some(Ns::W), local) if BOUND.binary_search(&local).is_ok() => {}
             (Some(Ns::W14), "checkbox")
             | (Some(Ns::W15), "color" | "appearance")
