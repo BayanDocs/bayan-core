@@ -6,7 +6,7 @@
 //!
 //! **Links.** A `HYPERLINK` field is accepted only if it links to a place in the document (`\l`): an address outside it, a switch the check does not know, or a target that another field produces is a link to an address outside the document, which the check refuses as it refuses external relationships.
 //!
-//! **Where fields are followed.** In every XML part, in document order, through two views at once: the document as it reads with its tracked changes (insertions in, deletions out) and as it read before them (deletions in, insertions out), so that neither accepting nor rejecting the changes can turn a benign instruction into a dangerous one. A field must begin and end in one story (§17.16.18), and in a stretch of markup that Word reads exactly as the check does: each barrier ([`Fields::open_barrier`]), such as a text box, a footnote, a branch of Markup Compatibility (Word reads one branch, the check all of them) or an element that Word may ignore, and each simple field's result, must hold whole fields; a field that begins outside one and continues inside it, or the reverse, is refused.
+//! **Where fields are followed.** In every XML part, in document order, through three views at once: the document as it reads with its tracked changes accepted (insertions in, deletions out), as it read before them (deletions in, insertions out), and with every change shown, as Word shows it with all markup (insertions and deletions in), so that neither accepting nor rejecting the changes, nor showing them, can turn a benign instruction into a dangerous one. The third view also has what one change inserted and another then deleted, which neither of the other two has. A field must begin and end in one story (§17.16.18), and in a stretch of markup that Word reads exactly as the check does: each barrier ([`Fields::open_barrier`]), such as a text box, a footnote, a branch of Markup Compatibility (Word reads one branch, the check all of them) or an element that Word may ignore, and each simple field's result, must hold whole fields; a field that begins outside one and continues inside it, or the reverse, is refused.
 //!
 //! **What a field's type is made of.** Only `w:instrText` is instruction text to the check. Until the type's first word has ended, and in the whole code of a `HYPERLINK` field, the check allows nothing else that could hold characters: text that is not instruction text (`w:t`), tabs, symbols, drawings, a new paragraph, a content control or any other element would be read by Word in a way that the specification does not settle, so the field is refused as one the check cannot read. Markup that holds no characters, such as run properties, bookmarks and tracked changes, is allowed there.
 
@@ -487,7 +487,7 @@ impl View {
     }
 }
 
-/// Which views see an element: the current version (the document with its tracked changes accepted: insertions in, deletions out) unless it is deleted, the original version (the document before them: deletions in, insertions out) unless it is inserted.
+/// Which views see an element: the current version (the document with its tracked changes accepted: insertions in, deletions out) unless it is deleted, the original version (the document before them: deletions in, insertions out) unless it is inserted. The third view, the document with every tracked change shown, sees every element.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Visibility {
     /// Whether the current version has it.
@@ -496,13 +496,15 @@ pub struct Visibility {
     pub original: bool,
 }
 
-/// The fields of one part, followed in both views.
+/// The fields of one part, followed in all three views.
 #[derive(Debug, Default)]
 pub struct Fields {
     current: View,
     original: View,
-    /// For each open simple field, whether each view pushed it.
-    simple: Vec<(bool, bool)>,
+    /// The document with every tracked change shown, as Word shows it with all markup: it also has what one change inserted and another deleted, which neither of the other views has.
+    marked: View,
+    /// For each open simple field, whether each view (current, original, marked) pushed it.
+    simple: Vec<[bool; 3]>,
 }
 
 impl Fields {
@@ -510,6 +512,7 @@ impl Fields {
         [
             (visibility.current, &mut self.current),
             (visibility.original, &mut self.original),
+            (true, &mut self.marked),
         ]
         .into_iter()
         .filter_map(|(visible, view)| visible.then_some(view))
@@ -558,17 +561,21 @@ impl Fields {
         let current = visibility.current && self.current.begin_simple(instruction.clone(), reasons);
         let original =
             visibility.original && self.original.begin_simple(instruction.clone(), reasons);
-        self.simple.push((current, original));
+        let marked = self.marked.begin_simple(instruction.clone(), reasons);
+        self.simple.push([current, original, marked]);
     }
 
     /// A `w:fldSimple` ends.
     pub fn end_simple(&mut self, reasons: &mut BTreeSet<Rejection>) {
-        let (current, original) = self.simple.pop().unwrap_or((false, false));
+        let [current, original, marked] = self.simple.pop().unwrap_or([false; 3]);
         if current {
             self.current.end_simple(reasons);
         }
         if original {
             self.original.end_simple(reasons);
+        }
+        if marked {
+            self.marked.end_simple(reasons);
         }
     }
 
@@ -576,12 +583,14 @@ impl Fields {
     pub fn open_barrier(&mut self) {
         self.current.open_barrier();
         self.original.open_barrier();
+        self.marked.open_barrier();
     }
 
     /// A barrier ends.
     pub fn close_barrier(&mut self, reasons: &mut BTreeSet<Rejection>) {
         self.current.close_barrier(reasons);
         self.original.close_barrier(reasons);
+        self.marked.close_barrier(reasons);
     }
 
     /// Whether, in a view that sees an element here, the innermost field's code is being read before its type has ended, or it is a `HYPERLINK` field whose code is being read: there, the check allows nothing but instruction text, field characters and markup that holds no characters, because it cannot tell whether Word would read anything else as part of the type or the address.
@@ -589,11 +598,13 @@ impl Fields {
     pub fn in_type(&self, visibility: Visibility) -> bool {
         (visibility.current && self.current.in_type())
             || (visibility.original && self.original.in_type())
+            || self.marked.in_type()
     }
 
     /// The part ends.
     pub fn finish(&mut self, reasons: &mut BTreeSet<Rejection>) {
         self.current.finish(reasons);
         self.original.finish(reasons);
+        self.marked.finish(reasons);
     }
 }

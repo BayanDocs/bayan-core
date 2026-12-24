@@ -877,8 +877,40 @@ fn tracked_changes_cannot_hide_a_field_type() {
     let inserted = r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:ins w:id="1" w:author="A"><w:r><w:instrText>DDEAUTO x y</w:instrText></w:r></w:ins><w:del w:id="2" w:author="A"><w:r><w:delInstrText>PAGE</w:delInstrText></w:r></w:del><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
     assert_refused_only(&body(inserted), Rejection::ActiveField("DDEAUTO"));
     // A move's source and destination count like a deletion and an insertion.
-    let moved = r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:moveFrom w:id="1" w:author="A"><w:r><w:instrText>LINK x y z</w:instrText></w:r></w:moveFrom><w:moveTo w:id="2" w:author="A"><w:r><w:instrText>PAGE</w:instrText></w:r></w:moveTo><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
-    assert_refused_only(&body(moved), Rejection::ActiveField("LINK"));
+    let moved = r#"<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:moveFrom w:id="1" w:author="A"><w:r><w:delInstrText>LINK x y z</w:delInstrText></w:r></w:moveFrom><w:moveTo w:id="2" w:author="A"><w:r><w:instrText>PAGE</w:instrText></w:r></w:moveTo><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#;
+    assert_refused(&body(moved), Rejection::ActiveField("LINK"));
+}
+
+#[test]
+fn fields_that_one_change_inserted_and_another_deleted_are_read() {
+    // The security review of bayan-core#66: text inside both an insertion and a deletion is in neither the current nor the original version, but Word keeps it and shows it with all markup.
+    for (kind, name) in [
+        ("DDEAUTO x y", "DDEAUTO"),
+        (
+            "INCLUDEPICTURE &quot;http://example.invalid/x.png&quot; \\d",
+            "INCLUDEPICTURE",
+        ),
+    ] {
+        let field = format!(
+            r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:delInstrText xml:space="preserve">{kind}</w:delInstrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#
+        );
+        for (outer, inner) in [("ins", "del"), ("moveTo", "moveFrom"), ("ins", "moveFrom")] {
+            let both = format!(
+                r#"<w:p><w:{outer} w:id="1" w:author="A"><w:{inner} w:id="2" w:author="B">{field}</w:{inner}></w:{outer}></w:p>"#
+            );
+            assert_refused(&body(&both), Rejection::ActiveField(name));
+        }
+        // Deleted, then inserted around it: the same.
+        let reversed = format!(
+            r#"<w:p><w:del w:id="1" w:author="A"><w:ins w:id="2" w:author="B">{}</w:ins></w:del></w:p>"#,
+            field.replace("delInstrText", "instrText")
+        );
+        assert!(!reasons(&body(&reversed)).is_empty());
+        let simple = format!(
+            r#"<w:p><w:ins w:id="1" w:author="A"><w:del w:id="2" w:author="B"><w:fldSimple w:instr="{kind}"/></w:del></w:ins></w:p>"#
+        );
+        assert_refused(&body(&simple), Rejection::ActiveField(name));
+    }
 }
 
 #[test]
@@ -1008,13 +1040,21 @@ fn a_field_type_is_written_with_instruction_text_only() {
     // An element inside instruction text.
     let inside = field_around(r#"<w:r><w:instrText>PAGE<w:t>x</w:t></w:instrText></w:r>"#);
     assert_refused(&body(&inside), Rejection::UnreadableField);
-    // Markup that holds no characters, and tracked changes, are fine before the type has ended: PAGE both with and without the changes.
+    // Markup that holds no characters, and tracked changes, are fine before the type has ended, as long as every version reads the same type: PAGE with the changes accepted, rejected and shown.
     let markers = field_around(&format!(
-        r#"<w:bookmarkStart w:id="0" w:name="x"/><w:proofErr w:type="spellStart"/><w:r><w:rPr><w:b/><w:rStyle w:val="Strong"/></w:rPr><w:lastRenderedPageBreak/><w:instrText xml:space="preserve"> PA</w:instrText></w:r><w:bookmarkEnd w:id="0"/><w:ins w:id="1" w:author="A">{}</w:ins><w:del w:id="2" w:author="A"><w:r><w:delInstrText>G</w:delInstrText></w:r></w:del>{}"#,
-        instruction("G"),
-        instruction("E \\* MERGEFORMAT ")
+        r#"<w:bookmarkStart w:id="0" w:name="x"/><w:proofErr w:type="spellStart"/><w:ins w:id="1" w:author="A">{}</w:ins><w:del w:id="2" w:author="A"><w:r><w:delInstrText xml:space="preserve"> </w:delInstrText></w:r></w:del><w:r><w:rPr><w:b/><w:rStyle w:val="Strong"/></w:rPr><w:lastRenderedPageBreak/><w:instrText xml:space="preserve"> PA</w:instrText></w:r><w:bookmarkEnd w:id="0"/>{}"#,
+        instruction(" "),
+        instruction("GE \\* MERGEFORMAT ")
     ));
     assert_accepted(&body(&markers));
+    // A type that a tracked change edits reads differently with the changes shown (PAGGE), so the field is refused.
+    let edited = field_around(&format!(
+        r#"{}<w:ins w:id="1" w:author="A">{}</w:ins><w:del w:id="2" w:author="A"><w:r><w:delInstrText>G</w:delInstrText></w:r></w:del>{}"#,
+        instruction(" PA"),
+        instruction("G"),
+        instruction("E ")
+    ));
+    assert_refused_only(&body(&edited), Rejection::UnknownField);
     // After the type has ended, other text in the code only changes the arguments of an inert field.
     assert_accepted(&body(&field_around(&format!(
         r#"{}<w:r><w:t>x</w:t><w:tab/></w:r>"#,
