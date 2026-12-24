@@ -9,6 +9,8 @@ The public corpus is the Fidelity Lab's set of real or realistic `.docx` documen
 | [excluded.tsv](excluded.tsv) | The 280 documents the review kept out, by SHA-256, each with its reason: 249 for their content (its origin, its license or personal data), and 31 that the scanner refuses, with the reason it gives. |
 | [import.sh](import.sh) | Rebuilds the corpus from its sources: the manifest, the report, and a store of the documents. |
 | [inspect-content.py](inspect-content.py) | The automated part of the content review: reports what a curator must judge in every document of a store (see below). |
+| [samples.tsv](samples.tsv) | The reviewed list of the places in the sources' test suites that hold exploit, crash or fuzzer samples, which the document safety check keeps off the reference machine whatever their content ([vetting.md](../vetting.md)). |
+| [rejected.tsv](rejected.tsv) | The safety check's rejection report: every public document it keeps off the reference machine, by SHA-256, with each reason. Generated with the approved list, [../approved.tsv](../approved.tsv); never edit either by hand. |
 
 The documents themselves are not in Git. Until the public bucket exists ([storage.md](../storage.md) describes it), build a local copy with the import script, which needs git, curl and Rust (about 120 MB of downloads):
 
@@ -85,3 +87,4 @@ A person named in a document, or the holder of rights in it, can have it removed
 - **New documents from an existing source** need a new source entry at a newer commit (sources never change): add the source to `import.sh` under a new name, build a local store with the import, run `inspect-content.py` on it and look at every finding and every picture of the new documents, extend `excluded.tsv`, run the import again, and commit the manifest, the report and the list together.
 - **A change to the tagger** that changes tags raises `TAGGER_VERSION`; then run `bayan-lab corpus tag --manifest lab/corpus/public/manifest.json --store …` (or the import from scratch) and commit the new manifest and report.
 - **A change to the report's format** needs the report regenerated: `BAYAN_UPDATE_GENERATED=1 cargo test -p bayan-lab --test lab`.
+- **Any change to the documents** needs the safety check's lists regenerated with `bayan-lab corpus vet` and committed with it ([vetting.md](../vetting.md)); a new source also gets the review of its test suite for samples, recorded in `samples.tsv`.
