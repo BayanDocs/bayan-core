@@ -4,7 +4,7 @@
 Usage, from anywhere in the repository, after `cargo +nightly-2026-12-23 fuzz build --target x86_64-unknown-linux-gnu`:
 
   python3 -I fuzz/ci.py seeds SEEDS
-      Writes the seeds of every target into SEEDS/<target>/, from public files only: the five python-docx documents that bayan-opc's tests keep, the metadata parts and the XML parts inside them, bayan-xml's two sample parts, for the PDF extractor the two PDFs of bayan-lab-layout's tests and three small PDFs written here, for the hint reader the documents, their main document parts and three small main document parts written here, for the engine's targets sessions of protocol messages, tile requests and configurations written here and the recordings that bayan-engine's tests commit, and for crdt_import nothing, because its own mutator starts from blobs that real editing makes (fuzz/src/crdt.rs). Never add documents of the private corpus: CI saves the corpora that grow from the seeds in the Actions cache, which the workflows of pull requests can read.
+      Writes the seeds of every target into SEEDS/<target>/, from public files only: the five python-docx documents that bayan-opc's tests keep, the metadata parts and the XML parts inside them, bayan-xml's two sample parts, for the PDF extractor the two PDFs of bayan-lab-layout's tests and three small PDFs written here, for the hint reader the documents, their main document parts and three small main document parts written here, for the scanner and the safety check the documents and their parts with five packages and three main document parts written here, for the engine's targets sessions of protocol messages, tile requests and configurations written here and the recordings that bayan-engine's tests commit, and for crdt_import nothing, because its own mutator starts from blobs that real editing makes (fuzz/src/crdt.rs). Never add documents of the private corpus: CI saves the corpora that grow from the seeds in the Actions cache, which the workflows of pull requests can read.
   python3 -I fuzz/ci.py run --seconds N --seeds SEEDS [--work WORK] [--jobs J] (--all | TARGET ...)
       Runs each target for N seconds times its share (TARGETS below), J at a time (default 4), from its seeds and its corpus in WORK/corpus/<target>/, where it adds what it finds. --all leaves out a parked target (TARGETS) and lists it as parked; a target named on the command line runs, parked or not. WORK is this folder unless given, so that the corpora and artifacts are where cargo-fuzz keeps them. Inputs that crash, time out, run out of memory or leak go to WORK/artifacts/<target>/, each target's output to WORK/logs/<target>.log. Exits with 1 if any target failed.
   python3 -I fuzz/ci.py minimize [--work WORK] [--jobs J] (--all | TARGET ...)
@@ -29,6 +29,7 @@ import sys
 import time
 import tomllib
 import zipfile
+import zlib
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
@@ -247,6 +248,80 @@ def synthetic_hint_parts() -> List[bytes]:
     return [part(pages), part(revisions), part(fields)]
 
 
+def synthetic_vetting_parts() -> List[bytes]:
+    """Small main document parts for the safety check that lab_scan runs after the scanner (bayan-lab's vet, LAB-002), as XML that mutation can change name by name: fields inside tracked insertions, deletions and moves and inside both an insertion and a deletion, instruction text where Word does not read it, a link within the document, and a field split across a text box in both alternatives of alternate content."""
+    namespaces = (
+        'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+        'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
+        'xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" '
+        'xmlns:v="urn:schemas-microsoft-com:vml" mc:Ignorable="wps"'
+    )
+
+    def part(body: str) -> bytes:
+        return f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document {namespaces}><w:body>{body}</w:body></w:document>'.encode()
+
+    begin = '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+    end = '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+    tracked = (
+        f'<w:p><w:ins w:id="1" w:author="A">{begin}<w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>{end}</w:ins></w:p>'
+        f'<w:p><w:del w:id="2" w:author="A">{begin}<w:r><w:delInstrText xml:space="preserve"> REF x </w:delInstrText></w:r>{end}</w:del></w:p>'
+        f'<w:p><w:ins w:id="3" w:author="A"><w:del w:id="4" w:author="B">{begin}<w:r><w:delInstrText xml:space="preserve"> DATE </w:delInstrText></w:r>{end}</w:del></w:ins></w:p>'
+        f'<w:p>{begin}<w:moveFrom w:id="5" w:author="A"><w:r><w:delInstrText>SEQ x</w:delInstrText></w:r></w:moveFrom>'
+        f'<w:moveTo w:id="6" w:author="A"><w:r><w:instrText>PAGE</w:instrText></w:r></w:moveTo>{end}</w:p>'
+    )
+    misplaced = (
+        f'<w:p>{begin}<w:r><w:rPr><w:instrText>DATE </w:instrText></w:rPr><w:delInstrText>TIME </w:delInstrText><w:instrText>PAGE</w:instrText></w:r>{end}</w:p>'
+        '<w:p><w:fldSimple w:instr=" HYPERLINK \\l &quot;x&quot; "><w:r><w:t>Link</w:t></w:r></w:fldSimple></w:p>'
+    )
+    split = (
+        f'<w:p>{begin}<w:r><w:instrText xml:space="preserve">IF </w:instrText></w:r>'
+        '<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wps:txbx><w:txbxContent><w:p><w:r><w:instrText>PAGE</w:instrText></w:r></w:p></w:txbxContent></wps:txbx></w:drawing></mc:Choice>'
+        f'<mc:Fallback><w:pict><v:shape><v:textbox><w:txbxContent><w:p>{end}</w:p></w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback></mc:AlternateContent></w:r>'
+        f'{end}</w:p>'
+    )
+    return [part(tracked), part(misplaced), part(split)]
+
+
+def container_variants() -> List[bytes]:
+    """Whole packages for the safety check's container rules (LAB-002), written field by field from the smallest of the documents with valid checksums, so that mutation starts from structures that bayan-opc accepts and the check refuses: bytes in front of the first entry (beginning with PK, so that lab_scan takes the input as a package), bytes between the first entry and the second, a fake local header whose name runs over hidden bytes up to the first entry's data, data descriptors with their signature, and comments."""
+    document = min(sorted(DOCUMENTS.glob("*.docx")), key=lambda path: path.stat().st_size)
+    # A test file of this repository, not hostile input.
+    with zipfile.ZipFile(document) as archive:
+        members = [(info.filename.encode(), archive.read(info)) for info in archive.infolist() if not info.filename.endswith("/")]
+
+    def package(prefix: bytes = b"", between: bytes = b"", descriptors: bool = False, entry_comment: bytes = b"", comment: bytes = b"") -> bytes:
+        out = bytearray(prefix)
+        central = bytearray()
+        for index, (name, data) in enumerate(members):
+            deflate = zlib.compressobj(9, zlib.DEFLATED, -15)
+            stored = deflate.compress(data) + deflate.flush()
+            crc = zlib.crc32(data)
+            flags = 0x0008 if descriptors else 0
+            offset = len(out)
+            out += struct.pack("<IHHHHHIIIHH", 0x04034B50, 20, flags, 8, 0, 0x21, crc, len(stored), len(data), len(name), 0) + name + stored
+            if descriptors:
+                out += struct.pack("<IIII", 0x08074B50, crc, len(stored), len(data))
+            if index == 0:
+                out += between
+            note = entry_comment if index == 0 else b""
+            central += struct.pack("<IHHHHHHIIIHHHHHII", 0x02014B50, 20, 20, flags, 8, 0, 0x21, crc, len(stored), len(data), len(name), 0, len(note), 0, 0, 0, offset) + name + note
+        directory = len(out)
+        out += central
+        out += struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, len(members), len(members), len(central), directory, len(comment)) + comment
+        return bytes(out)
+
+    first_name = members[0][0]
+    hidden = b"{\\rtf1 hidden bytes} " * 4
+    fake = struct.pack("<IHHHHHIIIHH", 0x04034B50, 20, 0, 0, 0, 0x21, 0, 0, 0, len(hidden) + 30 + len(first_name), 0)
+    return [
+        package(prefix=b"PK, then bytes in front of the first entry\n"),
+        package(between=b"bytes between the first entry and the second"),
+        package(prefix=fake + hidden),
+        package(descriptors=True),
+        package(entry_comment=b"an entry comment", comment=b"an archive comment"),
+    ]
+
+
 def jsonl(*messages: object) -> bytes:
     """The messages of one input of engine_messages: as compact JSON, one per line, and texts that are not JSON as they are."""
     return b"\n".join(message if isinstance(message, bytes) else json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode() for message in messages)
@@ -454,7 +529,7 @@ def seeds(output: Path) -> Dict[str, int]:
             if len(part) <= TARGETS["docx_hints"].max_len:
                 main_parts.append(part)
     kinds["hint_documents"] = kinds["documents"] + main_parts + synthetic_hint_parts()
-    # The scanner reads a whole package or, for any other input, one part that the target puts into a package: the documents, and each part of them that the tagger reads, after its number in SCAN_PARTS, with the synthetic main document parts.
+    # The scanner reads a whole package or, for any other input, one part that the target puts into a package: the documents and the container variants of the safety check, and each part of the documents that the tagger reads, after its number in SCAN_PARTS, with the synthetic main document parts of docx_hints and of the safety check.
     scan_parts = []
     for document in sorted(DOCUMENTS.glob("*.docx")):
         with zipfile.ZipFile(document) as archive:
@@ -463,7 +538,7 @@ def seeds(output: Path) -> Dict[str, int]:
                 part = archive.read(info)
                 if number is not None and 1 + len(part) <= TARGETS["lab_scan"].max_len:
                     scan_parts.append(bytes([number]) + part)
-    kinds["scan_inputs"] = kinds["documents"] + scan_parts + [bytes([0]) + part for part in synthetic_hint_parts()]
+    kinds["scan_inputs"] = kinds["documents"] + container_variants() + scan_parts + [bytes([0]) + part for part in synthetic_hint_parts() + synthetic_vetting_parts()]
     kinds["engine_sessions"] = engine_sessions()
     kinds["tile_requests"] = tile_requests()
     kinds["configurations"] = configurations()

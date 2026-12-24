@@ -1,0 +1,286 @@
+sha256	reason
+00b0985b9cddd514115c19e8c720e2781003dab45d7c3426f51219974b7ac72a	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+0105b38ce76181cdb1512f343336637c2eb04f07a802dd2da9e8ea67457220b1	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+0115732f11677776fac8a1a20b7b0dd8badff306feae64e5ea0b39e3a188b1f4	an EMF or WMF picture, whose records can name files outside the document
+04580520e7577ab4cdf08d289d5c03d6a1b942dd261f4101de53124334a500cd	a relationship to a target outside the package (TargetMode="External")
+04580520e7577ab4cdf08d289d5c03d6a1b942dd261f4101de53124334a500cd	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+0488ecc6ca4db396915374f530e45ad78d57b1c42a4a1267c5f1ee8b049ca745	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+057e576aa175c26ea16d97886821ecc8d176edbdacedb22b310e91859846ba02	a relationship to a target outside the package (TargetMode="External")
+06f1dc1370c772a020c6d5183c8b7c4fe30ad7a9fff108cb2f027128ddf5e209	a relationship to a target outside the package (TargetMode="External")
+06f1dc1370c772a020c6d5183c8b7c4fe30ad7a9fff108cb2f027128ddf5e209	an attached template or an XSL transform for saving: files outside the document that Word may load
+083173fbd6f9d5bd3476ee07f9635ae43cb8b5e2e2a6877d8858586965d53735	a link to an address outside the document: a HYPERLINK field, a VML href or src, or a DrawingML hyperlink action
+0a7a19175b8fb5fdce4755a51489a29109b358447dc99a2125642964be48e6ad	a relationship of a type that the check does not know to be inert
+0aaba78fe1501df0cea35fd2e179ca8c5ca9ef58136a0faff41eb1ced587300c	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+0aaba78fe1501df0cea35fd2e179ca8c5ca9ef58136a0faff41eb1ced587300c	an EMF or WMF picture, whose records can name files outside the document
+0d4ff852100430f14a48474f8eca9389be182d6825320e38d9b788b6fef4ee7d	an EMF or WMF picture, whose records can name files outside the document
+0d741b9f881f3a1583711f0d85227768b01fa13760ebf972c43e1496b18ab3d5	printer settings: binary data that Word hands to the printer driver
+1024a9054d06dc14d69a59f3b0d9d98361f755d5aff93f7b4f27b4af27fa8295	a relationship to a target outside the package (TargetMode="External")
+10b10011ede08d056eb5f2ce7bf1f85cf476ef5b037a87f0789ae8761309df63	a relationship to a target outside the package (TargetMode="External")
+10b10011ede08d056eb5f2ce7bf1f85cf476ef5b037a87f0789ae8761309df63	an attached template or an XSL transform for saving: files outside the document that Word may load
+11e16acb10335f770bf0beb3596837c1df8cbbaa5ed5855bdf4132202f664569	an EMF or WMF picture, whose records can name files outside the document
+12c5c01309a8ddec5215ba21e5e84c4250f400ea51d15041b4b96e00382e2050	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+12cb74f1cff831562f4f435142588ddfe45671479d1442294878d72bed064795	an EMF or WMF picture, whose records can name files outside the document
+135859d73ef88c3c721ee42ad5e49d325e5a1a7ee68e0a099eb667b49331cc62	a field whose type the check does not recognize
+15d77d6eec68ee3f6e40ba37cfee73ea517d775a1a83b3bed2dfeb236847d65d	an EMF or WMF picture, whose records can name files outside the document
+162eded65dd1863a4cd6878e2154fe4bd6644ce6d5ae8874f92f3d2ca0e84258	an EMF or WMF picture, whose records can name files outside the document
+198f98953c82f1be499c98dd39e1ad0b27cb8c9ec64bafdcda65d4198201e516	a relationship to a target outside the package (TargetMode="External")
+198f98953c82f1be499c98dd39e1ad0b27cb8c9ec64bafdcda65d4198201e516	an EMF or WMF picture, whose records can name files outside the document
+19f50271153d33043defec8e25dd29c5bb9617c15537b1f3eb76e52b7ed63983	an EMF or WMF picture, whose records can name files outside the document
+1a0d53ef6c2902e0c2c7c1c1a1b3dcf44ee55d311da424bf8537abdf6a41c0ca	a part of a kind that the check does not know to be inert
+1a0d53ef6c2902e0c2c7c1c1a1b3dcf44ee55d311da424bf8537abdf6a41c0ca	a relationship of a type that the check does not know to be inert
+1a3a601569043457589da0f617a302f0520fcab201865589954e2402d01f0a5f	an EMF or WMF picture, whose records can name files outside the document
+1c7e32724cf4e92104ce45cf1f13b17d944cd5c8d1addc63ce923a8b9ed15214	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+1c7e32724cf4e92104ce45cf1f13b17d944cd5c8d1addc63ce923a8b9ed15214	an EMF or WMF picture, whose records can name files outside the document
+1cdbf5dc2b9e8a1e2d5307e3b6d49b9afd0268dacd3975e176fbc9fd9e5805f3	a relationship to a target outside the package (TargetMode="External")
+1cdbf5dc2b9e8a1e2d5307e3b6d49b9afd0268dacd3975e176fbc9fd9e5805f3	an attached template or an XSL transform for saving: files outside the document that Word may load
+1ce06ef88f89c5e14d1d22cd8e4b3a5f70951e7bd53e19053d4942873333d21d	an SVG picture, which can refer to resources outside the document
+1da9955b5d5edfa0b0f3617fd1f6848a9cc10b8f4a9d99b43a71da478c9ec1b7	a relationship to a target outside the package (TargetMode="External")
+1e349e20294885bfc8b460649f7ab97e160bc7f35ce2512b5fb7d0dc6da9a6f8	an EMF or WMF picture, whose records can name files outside the document
+1e671e24826e833afb446ef2be4d21051fd36b91f8d0cdbf9ff149db305c0da1	an EMF or WMF picture, whose records can name files outside the document
+205634d8c232f8660754cc258c37f15b22db6d5d7e4a525771e74d84db594ced	an altChunk: content that Word converts from another format when it opens the document
+206539619eb347b1cd5b3fe88031cc18327accfe5d34a886f3d9120115f6bdad	a relationship to a target outside the package (TargetMode="External")
+22ccfcaf4d6db90b10b6276ac2b9e0a30d4e4239b6f54638df87dadacdbf3c0a	an EMF or WMF picture, whose records can name files outside the document
+22e98d2395500dda1b5b19a8ca6f855bb70588a70c7378c54d6f7ce0159d79d4	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+2559c059aadfba40786087f268abbba223d2a268f9b67d81542711e4d829e1e8	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+2559c059aadfba40786087f268abbba223d2a268f9b67d81542711e4d829e1e8	an EMF or WMF picture, whose records can name files outside the document
+25ae8622baf433f6165cb2638b727cbb2ad127b69a7682b3b29fb1fbf75d7cb8	an EMF or WMF picture, whose records can name files outside the document
+264d4df8c3b582989c44e8c4d711635cb5aaac564a13e6dcb07dda5322c7a4d1	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+28050a08ec79f88c78c3eacb697c616cd1eeed2278b374c1849f08b6540e2a40	a relationship to a target outside the package (TargetMode="External")
+28a23ab5ad87a927fcf1e82111ee6843e1f9bc29b3e2d825b869b41847a750bf	a relationship to a target outside the package (TargetMode="External")
+28e77040dc0b1df9cde900f2a125051b5d9d21b9f90e40569d9127160b04c4f8	an EMF or WMF picture, whose records can name files outside the document
+2c5103dcde4367e9009f6d1281449b9d1d3108041ba2a9497ff38be609081d28	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+2c5103dcde4367e9009f6d1281449b9d1d3108041ba2a9497ff38be609081d28	an EMF or WMF picture, whose records can name files outside the document
+2da79d6442d11ba0288f7c475501ca5554e1c3ad5f388f41a2c011090bf9402d	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+2da79d6442d11ba0288f7c475501ca5554e1c3ad5f388f41a2c011090bf9402d	an EMF or WMF picture, whose records can name files outside the document
+2f3bc2c5fb2fe6e66fc8c7985569fa4c7dd113f4054eca7f7951123fc7759bfe	a relationship to a target outside the package (TargetMode="External")
+2f5dbcf27f3dcec02e81535de21b81a2719e0acfd73158750cb7f91249e628f5	a relationship to a target outside the package (TargetMode="External")
+38678a8ecb84b9daa2f6854e15f4ea484f3ba2889f7c373fb988701f4e94d709	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+393ac2f66113a3a8a35e3cacf806cbcaf080dbdb62d1c8345183e6a338f35295	a relationship to a target outside the package (TargetMode="External")
+3a0c7fabc0195e16f50eb337c65965d382f8290300c68178c04c76a023ba5fcf	a field that fetches content from outside the document or runs something: MACROBUTTON
+3ab5e481f7789e09d934e12c6a89ab6889654f26fb04dbda7b3109ef8524f820	a relationship to a target outside the package (TargetMode="External")
+3c21d6901093577e52f9681c0af36b01d1127385234077772a8e95d332d08c9e	a part of a kind that the check does not know to be inert
+3c21d6901093577e52f9681c0af36b01d1127385234077772a8e95d332d08c9e	a relationship of a type that the check does not know to be inert
+3cb521da0faab3b8a9e7c5d155961b4f5506fb2ceda8e69e0790d03ee01767f2	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+3cb521da0faab3b8a9e7c5d155961b4f5506fb2ceda8e69e0790d03ee01767f2	an EMF or WMF picture, whose records can name files outside the document
+3d6c5867cd99cdd5dc510f6d26c55d63871dae551adf96f872e38cca0c586822	a field that fetches content from outside the document or runs something: MACROBUTTON
+422e62dfe18243e8bfbb4504be91075cde9318c11d479b70132972aebbb3b107	found at a path that contains "crash" or "fuzz"
+42a14f0d13e6257a6ed8a8ab37e40f187177139abb381f1eb0e5907298e25252	bayan-xml refuses one of its XML parts
+42a14f0d13e6257a6ed8a8ab37e40f187177139abb381f1eb0e5907298e25252	an altChunk: content that Word converts from another format when it opens the document
+432c87889fe82edae874fb0f78f56c6915f848187f249d7a80e8f5fe7a09b9f1	a relationship to a target outside the package (TargetMode="External")
+432c87889fe82edae874fb0f78f56c6915f848187f249d7a80e8f5fe7a09b9f1	an attached template or an XSL transform for saving: files outside the document that Word may load
+4350334cee49069f382fc664417822fb566c8b7529a1c73fda42064829dfecf2	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+439ef80ac0ca32183d000e84735a5c97725ed5a7bb0f5d1431b98fb5c64c1f4c	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+454bd4b533bc1d814d956381c3aa8dcf649f1c5dff95db708fdd84764e504e79	a relationship to a target outside the package (TargetMode="External")
+454bd4b533bc1d814d956381c3aa8dcf649f1c5dff95db708fdd84764e504e79	mail-merge settings or recipient data: a data source and a query that Word runs
+4565fda29525e369c6949437893f75c2548e16735e99a14e9586984aed718fc2	a relationship to a target outside the package (TargetMode="External")
+45f076ae69c18754841253fdad3ea03c0c30f6eabcda837dd265d217a448e1fc	found at a path that contains "crash" or "fuzz"
+4631e53aa06190f94193c66bd11a70356d3b2f2bf7d15f7202c405eb8c8f75ec	an EMF or WMF picture, whose records can name files outside the document
+49442baed60519c0ec443aa3f91dfea67d77385222ebe3cb0756c6cb1b195a85	a relationship to a target outside the package (TargetMode="External")
+49442baed60519c0ec443aa3f91dfea67d77385222ebe3cb0756c6cb1b195a85	an attached template or an XSL transform for saving: files outside the document that Word may load
+49a6aba71c8173e04984a39c995e4bdd6bed8f5212de1168dc1f6d35a255e1eb	a relationship to a target outside the package (TargetMode="External")
+49a83990f5aa7ce7b1533d6ccba242b9161d50c3a08c5d2893cc09ba5e737384	embedded fonts, or the setting that makes Word embed fonts when it saves
+49bbd8995906644b629a1161c3299aeea7e644a0240b5953a26a968ab43b1aa0	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+49bbd8995906644b629a1161c3299aeea7e644a0240b5953a26a968ab43b1aa0	an EMF or WMF picture, whose records can name files outside the document
+4aaabe19c2c4e30db9f13aa32bc3c35e913867c64627c574d5e6152b4c635115	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+4aaabe19c2c4e30db9f13aa32bc3c35e913867c64627c574d5e6152b4c635115	an EMF or WMF picture, whose records can name files outside the document
+4b161c32684df3830cd208f7f62a87621ee7ba6d4d38268dcc32c9f397bfab5c	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+4ccd4e3e57d5814d4ddcd22f67e4d4cf9d11d7b7aca0c75c90bb76d5bd750b81	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+4e69425bf505c9b439be04f6cbb10271e5ea8ec2fbec820fe459a0f74db2fb7b	an altChunk: content that Word converts from another format when it opens the document
+4ed06ae88694ffa83ee1ae9d73d00e18c7562b6955d86710b1c3ffb21b18375f	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+50ea2fd62761aedc66e307c30ca1191a4e6baf8fa9d8d849ba1d9c20eb5921f4	a relationship to a target outside the package (TargetMode="External")
+50ea2fd62761aedc66e307c30ca1191a4e6baf8fa9d8d849ba1d9c20eb5921f4	an EMF or WMF picture, whose records can name files outside the document
+513c4f729e36131664c8287fa5dfd07a7347564a297909486b5c84e19ec28f46	an EMF or WMF picture, whose records can name files outside the document
+527a906b3cc31d0a72a47290a6c8a53854a89a31178a60fa3cb314d70b57a413	a relationship to a target outside the package (TargetMode="External")
+553f2ad4f7d797063b3719ebe59983701ef7c32c9890d252b656bd0577e56fff	a content control that Word fills in from custom XML data when it opens the document, data that can hold a whole document (Word 2013's data binding)
+553f2ad4f7d797063b3719ebe59983701ef7c32c9890d252b656bd0577e56fff	a content control of a kind that Word fills in from custom XML data with more than plain text when it opens the document, such as a picture control
+56d905f172bb8f89beba57f6fc1e586dcb857c26ee6b86e92de0fc10bbd3ea9a	a relationship to a target outside the package (TargetMode="External")
+5789459f7a919931d64b0427edcfecf926c0b0944c3928ad136b3505efa8cbbd	an SVG picture, which can refer to resources outside the document
+5a91300239f826e31b0551d379c049e03bbcf13ebb635e3565f5ce78057ca855	a relationship to a target outside the package (TargetMode="External")
+5a91300239f826e31b0551d379c049e03bbcf13ebb635e3565f5ce78057ca855	an attached template or an XSL transform for saving: files outside the document that Word may load
+5d07086dfa91f0fc358a4c74f785751124965f60f651a33fbf487a2611af180f	a relationship of a kind that Word reads as XML whose target is not an XML part that the check reads
+5d7f0ca9aa26d0244eedbc8ff862f08910689ec3848a036c622b17d56a290b57	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+5e25609a5a5dbf83981ac3ad2549121f51aa8448a5b26be21dd3904a1c9c8132	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+5f76db001571dad912d0a73caad08edbdbf00f200547601deba428987f655224	a relationship to a target outside the package (TargetMode="External")
+5f76db001571dad912d0a73caad08edbdbf00f200547601deba428987f655224	an attached template or an XSL transform for saving: files outside the document that Word may load
+616cbbd86ae40df87d5acca46ce3832125214a7dc538f4dea52d8ca4bf1b7ee3	a relationship to a target outside the package (TargetMode="External")
+61892c44d892a47dcb893338c3cfd3a651d9a8426497fe2768bd4e4f63379c04	an EMF or WMF picture, whose records can name files outside the document
+625024224042334f715136f7fa5a6c55ac98c81a4d7350f479dbcdd85273f961	a relationship to a target outside the package (TargetMode="External")
+650a6b9560941711e4cbdeff281b99968ee15f14447ff98d680ebc781ca426f5	a relationship to a target outside the package (TargetMode="External")
+6752c9110e3ede838050162246ffe6aa33796d9ce8987cb02f3758d50dd90367	a relationship to a target outside the package (TargetMode="External")
+67797f5691cb5346201f1c40000a959f9f08d05d0b4493b4291e8d5f16e81e65	a relationship to a target outside the package (TargetMode="External")
+6a0f918daae3702d53c84ce74f8107271ad01179c555f82c4d1bff5b0497aead	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+6a8e42ab36b1bd0f764dba4054b5ce058963fbaf5589c8ab89805d466f14a3a0	an EMF or WMF picture, whose records can name files outside the document
+6a98e04e00c63381c066d821c03652d9e72d00332956bf32f3cf73d4d08e212b	an EMF or WMF picture, whose records can name files outside the document
+6d6953c9a895933a3f587d4a1c95450760cc3eb217841077c64c0c24977c6f62	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+6d6953c9a895933a3f587d4a1c95450760cc3eb217841077c64c0c24977c6f62	an EMF or WMF picture, whose records can name files outside the document
+722eb8f8d5cccdbb53af226ac270dc750b5e071ae7ca91c73151ed9fb771959a	a relationship to a target outside the package (TargetMode="External")
+722eb8f8d5cccdbb53af226ac270dc750b5e071ae7ca91c73151ed9fb771959a	an attached template or an XSL transform for saving: files outside the document that Word may load
+7262d38e47c017b32e2fbcd934064e944f30cf68229257f1eb6e0a23af023b77	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+73e9253544f5e04b1dc785599a8a1b36f58f116a3e7904b6dc6d286124da9f94	an EMF or WMF picture, whose records can name files outside the document
+7447372cdbd43edeba1fcfe316154e3ba5153a623cad7acb1e3a9131ddc966ee	a field that fetches content from outside the document or runs something: IMPORT
+7447372cdbd43edeba1fcfe316154e3ba5153a623cad7acb1e3a9131ddc966ee	a field that fetches content from outside the document or runs something: INCLUDEPICTURE
+7447372cdbd43edeba1fcfe316154e3ba5153a623cad7acb1e3a9131ddc966ee	a field that fetches content from outside the document or runs something: INCLUDETEXT
+7447372cdbd43edeba1fcfe316154e3ba5153a623cad7acb1e3a9131ddc966ee	a field that fetches content from outside the document or runs something: LINK
+768171fc2d7dfbb1aaacdf0c2203f2d8137052511727ddb36a757349f283ce20	an EMF or WMF picture, whose records can name files outside the document
+7746d3834af99da4eff3584f3dd5454851fa0ea5fc914223af2d2ff102b5a021	an Office add-in (a web extension or a task pane)
+78e1afe278da7b447165829e11d8f66654af903db0e805afa5c308c0a3082fe4	a digital signature or a signature line
+79fc7c52eb38564a0b26e3fcf4bb2d153a80ea774275dcfa432a1e468fbeeb45	a relationship to a target outside the package (TargetMode="External")
+7a1161696454cc801d16faf17ba46e8ffc27e7afcb8793ca715efb9a3254d518	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+7a2307943052016271a1397853156123fa82c7ed2410dbfcfa984dcdd0c6f697	an EMF or WMF picture, whose records can name files outside the document
+7bdaf60ef968ea43882309b48677229c7d194394ee032633a2252c3f4f8536f2	an EMF or WMF picture, whose records can name files outside the document
+7d4db497e5b89b5dfac154779a3fc4be4721eac94e43c92f7f8291e5aa384158	a field that fetches content from outside the document or runs something: MACROBUTTON
+7db84f21ed07484ce9fa95d795f78fdb6d1d60537832d1c5bd9e53d98fff6f32	a content control that Word fills in from custom XML data when it opens the document, data that can hold a whole document (Word 2013's data binding)
+7db84f21ed07484ce9fa95d795f78fdb6d1d60537832d1c5bd9e53d98fff6f32	a content control of a kind that Word fills in from custom XML data with more than plain text when it opens the document, such as a picture control
+7db84f21ed07484ce9fa95d795f78fdb6d1d60537832d1c5bd9e53d98fff6f32	an EMF or WMF picture, whose records can name files outside the document
+7ff4f180062462af9e9e6adf403d9fed8dd373195b9cfecf58a85944557770eb	a relationship to a target outside the package (TargetMode="External")
+7ff4f180062462af9e9e6adf403d9fed8dd373195b9cfecf58a85944557770eb	a link to an address outside the document: a HYPERLINK field, a VML href or src, or a DrawingML hyperlink action
+80cc5f75210cbd656441c03664fdb02cfef9811e9d540e83a764f9f10c52147e	a relationship to a target outside the package (TargetMode="External")
+80cc5f75210cbd656441c03664fdb02cfef9811e9d540e83a764f9f10c52147e	an attached template or an XSL transform for saving: files outside the document that Word may load
+80d2c1901ae4830f5c86111927e9073ce9aae5c4581375c3350825a3cfdd7e0e	a relationship to a target outside the package (TargetMode="External")
+811110eb63b7f62ae0c0c79147ce901fd0b36d279f372b1f3755f0b59de0b99a	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+811110eb63b7f62ae0c0c79147ce901fd0b36d279f372b1f3755f0b59de0b99a	an EMF or WMF picture, whose records can name files outside the document
+82ee2b910c6aa2c32626cd0e9e16b75209ec5e59ada3239aae404dc7833cb717	an EMF or WMF picture, whose records can name files outside the document
+8342d5bc4dd2e21130cb00153ac4f9195972bd3110a500a6e97bdf015580c5f1	a relationship to a target outside the package (TargetMode="External")
+8355ed73c6d7cfd11e72188ca320095054be49a10027589e30d5864092b9335a	a relationship to a target outside the package (TargetMode="External")
+8355ed73c6d7cfd11e72188ca320095054be49a10027589e30d5864092b9335a	a subdocument or a frame set, which loads other files
+84dfbb765e6fbe6f1b81bdb96761863beaf6f9feb15db3208585aff07a87927e	an EMF or WMF picture, whose records can name files outside the document
+852764b8362715d4950378447b4f7efb9fec98eed572196902b6c8ae5fc35e2d	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+85ba6d56dc8484a0f98242ce099b20ba4563217d5888da244fe9959294cd49fd	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+85de8c3dcc381f49df150b06398a06b030c9423380407983be29e3d666c12927	a relationship to a target outside the package (TargetMode="External")
+8696d0f50e8c73f3c10274f2733789f0ffb4d3431bc9d9688bd2c671f3ec0983	a relationship to a target outside the package (TargetMode="External")
+8696d0f50e8c73f3c10274f2733789f0ffb4d3431bc9d9688bd2c671f3ec0983	an attached template or an XSL transform for saving: files outside the document that Word may load
+88ee38eea675903424d8ff7fdfc79ad186c0d84fd8cfbef0a22d76265d57abfb	a relationship to a target outside the package (TargetMode="External")
+88ee38eea675903424d8ff7fdfc79ad186c0d84fd8cfbef0a22d76265d57abfb	an attached template or an XSL transform for saving: files outside the document that Word may load
+8ae530b3462293b62bebb9435547cb552e6ee06e482c36bb6d9ac0a0b5740bf1	an SVG picture, which can refer to resources outside the document
+8aef4a168cf1bfe55ad2a84c5787d1085b200b760e3d77ff4c2e677cd3bc94dd	a relationship to a target outside the package (TargetMode="External")
+8aef4a168cf1bfe55ad2a84c5787d1085b200b760e3d77ff4c2e677cd3bc94dd	an attached template or an XSL transform for saving: files outside the document that Word may load
+8e95c65c0b654aaf3f86242d765eb0f2af98121f9d70e656a68e3775885f81c0	a relationship to a target outside the package (TargetMode="External")
+908d3fdd5b961c3bb2c837acee609b5e4396e97945d1f5bd993619df1bf7ca53	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+908d3fdd5b961c3bb2c837acee609b5e4396e97945d1f5bd993619df1bf7ca53	an EMF or WMF picture, whose records can name files outside the document
+9123507c5650fcbe66046d79158ec95299d65595e7b4e58a0f6fae6236b6414f	an EMF or WMF picture, whose records can name files outside the document
+9402cb32b06d08f5a41b60ed2dcbe9dcc279a85a61059869fafa6d4d9540ff15	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+95427cdd2c198031ca82ae7367b74274bc84cdf6d8be8c210246215014f5dd60	a part of a kind that the check does not know to be inert
+95427cdd2c198031ca82ae7367b74274bc84cdf6d8be8c210246215014f5dd60	a relationship of a type that the check does not know to be inert
+95427cdd2c198031ca82ae7367b74274bc84cdf6d8be8c210246215014f5dd60	a digital signature or a signature line
+9a051c88eab5f6b985f2d07ab5c856396f766f7ae3a31f28e35089a7e165b249	an EMF or WMF picture, whose records can name files outside the document
+9ab879f154b041e30b809b8f9f7d48ba7c14ddbe3bc0d509a29093081a662f45	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+9b4ee4a8dad5dab45aa291a33842c7d5d71988c5e83f460adf263f73c3c96773	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+9b4ee4a8dad5dab45aa291a33842c7d5d71988c5e83f460adf263f73c3c96773	an EMF or WMF picture, whose records can name files outside the document
+9f6d7c2bec2605304c7b135e46fae952ef1a3e06fdf2dea571f4a4b6920a83be	a relationship to a target outside the package (TargetMode="External")
+9f892ebf1b557eb97f78b0990c8e1dcf8ffa2c4823f60c8932ca9b9a90621b8d	a relationship to a target outside the package (TargetMode="External")
+9fd6b66d44eb3a5ab7095b251b50da144e7e24f5cc27241dd8959d3fdac67b89	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+a03814f7f0b7bb5dc11e7128a09681d0bdf7eb40f21e23588f9efce710894ed7	a relationship to a target outside the package (TargetMode="External")
+a03814f7f0b7bb5dc11e7128a09681d0bdf7eb40f21e23588f9efce710894ed7	an attached template or an XSL transform for saving: files outside the document that Word may load
+a0717b8f5e7ea63f67609bcfb5275f98ad9ff920dcf9c7dcb97af01177d9a973	a relationship to a target outside the package (TargetMode="External")
+a0d3735804cfc9039e11cb3317013597e52819e3342e1444539530ed95703002	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+a2461b9ea4bfa932b6637e69b6488c05f7126fb2ae02da8bd7a10792b4b15a08	a relationship to a target outside the package (TargetMode="External")
+a4642f7f9006ee318439e53deb2635e62dc82551c1b6ad003fc3fdf0eba11c59	a part of a kind that the check does not know to be inert
+a4642f7f9006ee318439e53deb2635e62dc82551c1b6ad003fc3fdf0eba11c59	a relationship of a type that the check does not know to be inert
+a527adfd5e5f495a07e69e9194cc86aa39c1a0fee15f60b831235c12b9cbd051	a relationship to a target outside the package (TargetMode="External")
+a527adfd5e5f495a07e69e9194cc86aa39c1a0fee15f60b831235c12b9cbd051	an EMF or WMF picture, whose records can name files outside the document
+a5863bfcc48b5abbb7738e3eb14078f4f2686b3ccdc7bdc8f1ded5546fc97d6c	a relationship to a target outside the package (TargetMode="External")
+a62b3e5c33d382ee8213a674715637f66e67d87dde3ae733c1f2db377af4c6ce	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+a79ad8e70c80f6ae790d35fcb0f502dd24909b50aa8b9aacdc6390b2693e6c46	an EMF or WMF picture, whose records can name files outside the document
+a7c23b97f79fd58b20542da3ac73bc079ec5566272bb1afde15ff1ec4c470e0d	an altChunk: content that Word converts from another format when it opens the document
+a87b16cbd3b86bda5a5a3a7d02dde898094074455126dee89216b9e7a36ee960	a relationship to a target outside the package (TargetMode="External")
+a8a2606fb50ba4b3e3edb13ee0c287e70f617c15be791b88da5b384c07f8c278	a relationship to a target outside the package (TargetMode="External")
+a94b4fd3b147f3a54f800ee42027d773ef756b99476318b3a486756aa8b76378	a relationship to a target outside the package (TargetMode="External")
+a97effd80acf1e4ae1ec8d96af35954858ea031cc71014a1d5de2bd3ff842cb3	a relationship to a target outside the package (TargetMode="External")
+aaa3fd6a1c0d6ac222ccacad213257b9061be7d706396a36b3ffedacb3a56c9b	a relationship of a type that the check does not know to be inert
+aad6d28f67a7a4073b6bda666fdcd2cd836c679d6cb53e3a47891b2771ab4b3a	an EMF or WMF picture, whose records can name files outside the document
+ae1f4ec515269e8a738fa8bb7940dbbafc062e106eb3e1f65975813cf2b937e6	an EMF or WMF picture, whose records can name files outside the document
+b0920ec3e38521c02ca75ef0b1ed1b2b19fabcd701b75366e89b818228094e25	a relationship of a type that the check does not know to be inert
+b3a6e8a5b16abe9e7812e0c32c6a194729c391e7e5ecdd9ac338e200bddf2097	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+b3c44a4d03e9c6c008c2f28168bdf3856f97ffaf7470e262b5917d589fbbcb86	a relationship to a target outside the package (TargetMode="External")
+b4d4c9da84645518b150b6e8c6296bda7ad57cc24d5cd53ad41ac6ab9566c198	a relationship to a target outside the package (TargetMode="External")
+bacc7e588563ef49f0f5ba6c602901e64d9dae6ff0bf043d9ab4acbe94b59891	a relationship to a target outside the package (TargetMode="External")
+bacc7e588563ef49f0f5ba6c602901e64d9dae6ff0bf043d9ab4acbe94b59891	an attached template or an XSL transform for saving: files outside the document that Word may load
+bcbf6b7f1c807f85850253f512c603c04d16976f044386ca4dbd75c5840b8072	a relationship to a target outside the package (TargetMode="External")
+bd2a781e05a5bd8c8fedb3fa435687e23d2ccd043edc0f1b1d5ac3efd3f54ebb	a content control of a kind that Word fills in from custom XML data with more than plain text when it opens the document, such as a picture control
+bd2a781e05a5bd8c8fedb3fa435687e23d2ccd043edc0f1b1d5ac3efd3f54ebb	an EMF or WMF picture, whose records can name files outside the document
+bfba722b14b37dfb18cef1a803f8553535dcb6f74fadb39f9cc6e178a8d829c6	a relationship to a target outside the package (TargetMode="External")
+c078ff342d6ea6ad267e3c6ab89dcf1640fc242ac2ad3e248fa04b11fc6a2ca6	a relationship to a target outside the package (TargetMode="External")
+c34d37c9440f37ca9f1dc2c50ab3ab67d17b2cb580a345c531de2afaf7cdf827	a relationship to a target outside the package (TargetMode="External")
+c34d37c9440f37ca9f1dc2c50ab3ab67d17b2cb580a345c531de2afaf7cdf827	an attached template or an XSL transform for saving: files outside the document that Word may load
+c479f6488e4082050f9fd5b083e86d1090079d8e6307acf893aa73717310cc0d	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+c4b7fab030a8b6a9d6691f6699ac8e6f82bc53764a0f1430d134ae3b70c32654	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+c4b7fab030a8b6a9d6691f6699ac8e6f82bc53764a0f1430d134ae3b70c32654	an EMF or WMF picture, whose records can name files outside the document
+c531117bd7340073eab63928fc51cb84ccbd25defdb8111b4f65b0803b0001e5	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+c5eba798b931c6bd08c2bd4072c8bf030115b28208e74d678ef0bc177b5d4344	a relationship to a target outside the package (TargetMode="External")
+c5eba798b931c6bd08c2bd4072c8bf030115b28208e74d678ef0bc177b5d4344	an attached template or an XSL transform for saving: files outside the document that Word may load
+c604469c3badfaca858fa44b4c446a5a79784697e153d7dc518594ce7e0f2cc3	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+c693e100265f201235ea821f6172bef460cadc14f1cb244528b18e25d4abc069	an EMF or WMF picture, whose records can name files outside the document
+c79280a609c2a2829d426c5823bd00d472861263531be99aa45632729034dbed	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+c8bd6f119d65896b2ec8e34ce56cb532b7358173efb9d41af6abb389ac71176e	a ZIP entry that is not a part of the package
+ccc835cded2e3ede4e0740d174e3331b281601006e7d150d2b76a56819a4b737	a relationship to a target outside the package (TargetMode="External")
+ccc835cded2e3ede4e0740d174e3331b281601006e7d150d2b76a56819a4b737	an attached template or an XSL transform for saving: files outside the document that Word may load
+d15010a24df759d5e02330bd5f6ce0381a7b3171c09030e76692e45cc0481564	an EMF or WMF picture, whose records can name files outside the document
+d19e09dd6ce93d720914b0b23d481e12b5b9dcb619f6fc0c9657b2bd0a73cb42	an EMF or WMF picture, whose records can name files outside the document
+d381bca9a22908a7b197c80e6cf8ce9e665db8b9965b5342d30a402c18b1ccbc	a relationship to a target outside the package (TargetMode="External")
+d381bca9a22908a7b197c80e6cf8ce9e665db8b9965b5342d30a402c18b1ccbc	an attached template or an XSL transform for saving: files outside the document that Word may load
+d3b080598392b78f9ccd91b594dde8a2f98b64c41763313a1a0a9f60f45bc762	a relationship to a target outside the package (TargetMode="External")
+d3b080598392b78f9ccd91b594dde8a2f98b64c41763313a1a0a9f60f45bc762	an attached template or an XSL transform for saving: files outside the document that Word may load
+d3b080598392b78f9ccd91b594dde8a2f98b64c41763313a1a0a9f60f45bc762	a link to an address outside the document: a HYPERLINK field, a VML href or src, or a DrawingML hyperlink action
+d482ac9efc23413eebd4b3b5e2f3ee2328de90aed7f9f405584495525b8a5eb7	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+d482ac9efc23413eebd4b3b5e2f3ee2328de90aed7f9f405584495525b8a5eb7	an ActiveX control
+d482ac9efc23413eebd4b3b5e2f3ee2328de90aed7f9f405584495525b8a5eb7	an EMF or WMF picture, whose records can name files outside the document
+d4c2ec14b8e8fb249156ac93254ac746870d50398ceabadfca37383ba1645ccb	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+d5c60722ba6c3cf9db497efc3812236e91d0b13f635db520f72c18a4962a778c	a subdocument or a frame set, which loads other files
+d61fe0cd96db067a048ee793a4568e000cdd2c5e740703a3836922110bdeec80	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+d759aad9af8a04bd078d8d480958c903b83548e8e6671ea1bf6a48ffebdc4df6	a relationship to a target outside the package (TargetMode="External")
+d7ac3cb272624c2e520a294e6f574496b620a90aa27270df67c52a7781a048c8	a field that fetches content from outside the document or runs something: MACROBUTTON
+d804b1558fb27802bf5d5f60fd4fd371b4b3e6bdd37ca3f4d8664af970ac6853	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+d93c9875526021d1955a6791abfa88fa7a4392ea3bd1d6c15eb2e92dc77aa0c3	a relationship to a target outside the package (TargetMode="External")
+d93c9875526021d1955a6791abfa88fa7a4392ea3bd1d6c15eb2e92dc77aa0c3	an attached template or an XSL transform for saving: files outside the document that Word may load
+dba628df82a40c5f4acd68864341518e317389ebb5c52c4049bf9985279521f9	a relationship to a target outside the package (TargetMode="External")
+dba628df82a40c5f4acd68864341518e317389ebb5c52c4049bf9985279521f9	an attached template or an XSL transform for saving: files outside the document that Word may load
+dcc679f901e681e6a15a9dd5afd66270830446c3bd671d6e1983db786d600249	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+dd00919aab3cc7aaefb29317f28c221ace9c13071473562617ce98c4704cc9d0	a relationship to a target outside the package (TargetMode="External")
+dd00919aab3cc7aaefb29317f28c221ace9c13071473562617ce98c4704cc9d0	an attached template or an XSL transform for saving: files outside the document that Word may load
+dd7f4289f1864b1736b62bcc457e3ab462ab2a005e45362e3be468e1e6f7728f	a relationship to a target outside the package (TargetMode="External")
+dd7f4289f1864b1736b62bcc457e3ab462ab2a005e45362e3be468e1e6f7728f	an attached template or an XSL transform for saving: files outside the document that Word may load
+dd83587d9aad3be9b701ad0bf56943f8009f5ba3b5491d3a31aedbe1e7404d6d	a relationship to a target outside the package (TargetMode="External")
+dd83587d9aad3be9b701ad0bf56943f8009f5ba3b5491d3a31aedbe1e7404d6d	an attached template or an XSL transform for saving: files outside the document that Word may load
+dd853ca539219f489369261c31d297f6310a46e3ccc20ac90a9916765c75494f	an EMF or WMF picture, whose records can name files outside the document
+de3d512df4a258271610a7fdb351cf4d1ce6a6ec68097c23c59984af0dd19feb	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+de8d73569771b4ff0c872629462ce839a8925f4af82290f760da783c460c472f	an EMF or WMF picture, whose records can name files outside the document
+dead3afa9ff59b827cea3e9c5e73a9d018d3eadd9c1c51ea63dd19db6edd9060	a relationship to a target outside the package (TargetMode="External")
+e013190a084877201988dcdc3eac953e24fc97cb1efed1a0bef7891cac21034e	an EMF or WMF picture, whose records can name files outside the document
+e0a46b5820de2f36f5b7b2938c95d0b55a68135a813ab963322ffffc967ebb3c	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+e1669cb83f3042413a84593814f529db9cc19dd29ba52906a29d90d29c43b2af	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+e1669cb83f3042413a84593814f529db9cc19dd29ba52906a29d90d29c43b2af	an altChunk: content that Word converts from another format when it opens the document
+e190fde81df7eced15c549d2cec4b66d1d75d91556e4a4f5bb5248ed55b86e89	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+e190fde81df7eced15c549d2cec4b66d1d75d91556e4a4f5bb5248ed55b86e89	an EMF or WMF picture, whose records can name files outside the document
+e388dda2c53b8e1ac3b6904a2c32cedcfcf3b8c60a4af97771bb14737958678d	mail-merge settings or recipient data: a data source and a query that Word runs
+e47a11c96726d915f8ed51537123bf2de1c11aa4c2bb2f97d20eb5c7c62deda5	an EMF or WMF picture, whose records can name files outside the document
+e562f2a20d77e1c21b7c83717d876e24300b5a90b42d034b80fc71896f6c1f87	embedded fonts, or the setting that makes Word embed fonts when it saves
+e580e14753c0dfc20b7e6f4a47b7d72b048bfca23361b841aa2194df53e50df0	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+e6b30b8f3df45e7d4d1043bb67262125f9b7517944c86cc08ef829c656bed26b	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+e711bd73d1fd7e67126f93b2684fbe1cdfdf55d8ea2c8b2ed9cc90159102c587	an EMF or WMF picture, whose records can name files outside the document
+e8faa6b6d556edb36e687b7ac7d4e8963ffb2f80f294d170af30d3f65f9bc706	a relationship to a target outside the package (TargetMode="External")
+ebd1f0ae1a9d6ef35c4b301209b135a0bd2f8dfde9c44270bbbea1cd19b3fd66	a relationship to a target outside the package (TargetMode="External")
+ec2e3134e1efd2b8a54def2dca2858365d5620b7d63122e4604c103d307f50e1	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+ec54badce04b9fc3c4c327e31fbbd06c1bb556056df9cf04760db75c8913f8a2	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+ee6a1d531fd2b9239d4aa9c7ecb97a61b8efdda070030c6fdfc25b010ed5199f	a relationship to a target outside the package (TargetMode="External")
+ee6a1d531fd2b9239d4aa9c7ecb97a61b8efdda070030c6fdfc25b010ed5199f	an EMF or WMF picture, whose records can name files outside the document
+eeac378f86fffbf749a686aae7d26f5fa9a472599dde3e35c1ef8d07163c14c0	a relationship to a target outside the package (TargetMode="External")
+eef8571d73be3f628429dfd1e8c6e971c4a63631d2a2d5b7e9a7e6d099870d82	a relationship to a target outside the package (TargetMode="External")
+eef8571d73be3f628429dfd1e8c6e971c4a63631d2a2d5b7e9a7e6d099870d82	an EMF or WMF picture, whose records can name files outside the document
+efab53d650524443de4c6e0203fa5f5e6042286ab679d1086299d08a91f5b3cc	an EMF or WMF picture, whose records can name files outside the document
+f11ee877f655d8031f2a0cf699aad7f5ad5dde8fa5b604a2d5e96b54693e7331	a relationship to a target outside the package (TargetMode="External")
+f11ee877f655d8031f2a0cf699aad7f5ad5dde8fa5b604a2d5e96b54693e7331	an attached template or an XSL transform for saving: files outside the document that Word may load
+f39a3ab2ce59d9b363d05831d75efae2a6d18309d752696854bdcc28674244c7	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+f39a3ab2ce59d9b363d05831d75efae2a6d18309d752696854bdcc28674244c7	an EMF or WMF picture, whose records can name files outside the document
+f3ff590386f645943719622badc7a16a578c3cd1fea2fdb433d25bab0f12f721	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+f3ff590386f645943719622badc7a16a578c3cd1fea2fdb433d25bab0f12f721	an EMF or WMF picture, whose records can name files outside the document
+f48139d1b019b5e5e0d4396fb6b10ed21dd30116926646bbd5598d807580ae2b	a relationship to a target outside the package (TargetMode="External")
+f48139d1b019b5e5e0d4396fb6b10ed21dd30116926646bbd5598d807580ae2b	mail-merge settings or recipient data: a data source and a query that Word runs
+f7761e3893d795ed09f12f89a16d3265c3919da549adf00127b0f7094bccd0ee	a relationship to a target outside the package (TargetMode="External")
+f9373ab9c763603ce72e4a5490c727be745bf48a98d703bab1c9f98ff9cc8a36	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+f9373ab9c763603ce72e4a5490c727be745bf48a98d703bab1c9f98ff9cc8a36	an EMF or WMF picture, whose records can name files outside the document
+fbb33a0fae3423ff5949f9af5e8afde64dc77a361f719c4cc8a763ccd67b27a1	a part of a kind that the check does not know to be inert
+fbb33a0fae3423ff5949f9af5e8afde64dc77a361f719c4cc8a763ccd67b27a1	a relationship of a kind that Word reads as XML whose target is not an XML part that the check reads
+fc56de3bbe6ab73d8cd289f9dd6c884d57fcf3e7160be5960796d1a5e809e248	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)
+fc5a4d709ae885e68b4a64072825d94237b3c3246e868ecff4cddd6d2e144ea2	an EMF or WMF picture, whose records can name files outside the document
+fd93eaaf99e69361863cf01b4401251aef8dd6dd5b440f2c1a3f116be39ff791	a field that fetches content from outside the document or runs something: MACROBUTTON
+fe4e9d30a12f4ba92c57f5c0e79afcef674ea0f1d837ba0b4b283a4fe2529b53	an embedded or linked OLE object, or an embedded package (a chart's data workbook included)

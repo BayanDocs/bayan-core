@@ -1,6 +1,8 @@
 //! The Fidelity Lab's scanner (bayan-lab's `scan`, CORE-011) with its default limits, on arbitrary bytes: bayan-opc opens the package, bayan-xml reads the parts the tagger needs, and the tagger's rules tag the document. An input that starts with `PK` is a whole package, scanned as it is. Any other input is one part that the tagger reads, which this target puts into a small package before scanning it: the input's first byte chooses the part ([`PARTS`], by its value modulo their number) and the rest is the part's XML. bayan-opc checks the CRC-32 of every part, so a mutated package rarely gets past the ZIP layer; a part written by bayan-opc's own writer reaches bayan-xml and the tagger whatever mutation made of it, as `docx_hints` reaches its reader. `fuzz/ci.py` writes seeds of both kinds, with the same numbering of the parts.
 //!
 //! For every input the scanner accepts: scanning the same bytes again gives the same findings; every finding can enter a corpus manifest (each feature is one that scanning can detect, and no script is counted without characters, as `corpus verify` checks); and what the tagger copies from a document stays within the bounds bayan-lab documents, because it reaches manifests and reports: at most 200 font names of at most 64 characters each, at most 100 language tags, and an application name of at most 128 bytes, none of them with a control or invisible character.
+//!
+//! Every input also goes through the document safety check that is built on the scanner (bayan-lab's `vet`, LAB-002), which reads every XML part of the package rather than the tagger's: it must not panic, the same bytes must get the same verdict, and it must never accept what the scanner refuses.
 
 #![no_main]
 
@@ -8,6 +10,7 @@ use std::borrow::Cow;
 
 use bayan_lab::scan::tagger::{MAX_FONTS, MAX_LANGUAGES};
 use bayan_lab::scan::{Limits, is_hidden_character, scan};
+use bayan_lab::vet::vet;
 use bayan_opc::{PackageWriter, PartName, Relationship, RelationshipSource, TargetMode};
 use libfuzzer_sys::fuzz_target;
 
@@ -173,7 +176,18 @@ fuzz_target!(|data: &[u8]| {
         Some((&choice, xml)) if !data.starts_with(b"PK") => Cow::Owned(package_of(choice, xml)),
         _ => Cow::Borrowed(data),
     };
-    let Ok(findings) = scan(&bytes, &Limits::DEFAULT) else {
+    let scanned = scan(&bytes, &Limits::DEFAULT);
+    let reasons = vet(&bytes, &Limits::DEFAULT);
+    assert_eq!(
+        vet(&bytes, &Limits::DEFAULT),
+        reasons,
+        "the same bytes get the same verdict"
+    );
+    assert!(
+        scanned.is_ok() || !reasons.is_empty(),
+        "the safety check accepts nothing that the scanner refuses"
+    );
+    let Ok(findings) = scanned else {
         return;
     };
     assert_eq!(

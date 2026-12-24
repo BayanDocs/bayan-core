@@ -1,0 +1,276 @@
+//! Bytes outside the package: the check that a `.docx` file is a ZIP package from its first byte to its last.
+//!
+//! bayan-opc finds a package from its end records and checks every structure it reads, but it accepts bytes before the first entry and between entries, as in a self-extracting archive, because the central directory gives every entry's position. A file can therefore begin as another format, such as RTF, and carry a clean `.docx` behind it, while Word recognizes a format from a file's content as well as its name. This module accounts for every byte of a package that bayan-opc has accepted: the local file headers, the entries' data and their data descriptors must follow one another from offset 0 without a gap up to the central directory, the central directory's headers must follow one another up to the end records, and the end records must end the file. It refuses, besides, the parts of these structures that hold any bytes a writer chooses and that no `.docx` needs: the archive comment, the entries' comments, a central directory signature (APPNOTE 4.3.13) and the extensible data of a ZIP64 end record.
+//!
+//! The walk reads only the fixed fields that it needs, from the structures that bayan-opc has already checked, and compares what it finds with bayan-opc's view: it must reach every entry exactly where the entry's central directory header says that its local header starts (the field bayan-opc reads the local header from), and that local header must end exactly where bayan-opc found the entry's data; every entry must be reached once. A local header that no central directory header points to, such as a fake one whose name runs over hidden bytes up to a real entry's data, is never taken for an entry. Where it cannot account for a byte, it refuses the file.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use bayan_opc::zip::ZipArchive;
+
+use super::Rejection;
+
+/// The signature of a local file header.
+const LOCAL_HEADER: u32 = 0x0403_4b50;
+/// The fixed part of a local file header, before the name and the extra field.
+const LOCAL_HEADER_SIZE: usize = 30;
+/// The signature of a central directory header.
+const CENTRAL_HEADER: u32 = 0x0201_4b50;
+/// The fixed part of a central directory header, before the name, the extra field and the comment.
+const CENTRAL_HEADER_SIZE: usize = 46;
+/// The signature of the end-of-central-directory record.
+const END_OF_CENTRAL_DIRECTORY: u32 = 0x0605_4b50;
+/// The size of the end-of-central-directory record, without its comment.
+const END_OF_CENTRAL_DIRECTORY_SIZE: usize = 22;
+/// The signature of the ZIP64 end-of-central-directory locator.
+const ZIP64_LOCATOR: u32 = 0x0706_4b50;
+/// The size of the ZIP64 locator.
+const ZIP64_LOCATOR_SIZE: usize = 20;
+/// The size that a ZIP64 end-of-central-directory record without extensible data records in its size field (APPNOTE 4.3.14.1: the size of the remaining record, 56 bytes less the 12 of the signature and the size field).
+const ZIP64_RECORD_WITHOUT_DATA: u64 = 44;
+/// The signature of a data descriptor, which may precede it.
+const DATA_DESCRIPTOR: u32 = 0x0807_4b50;
+/// The general-purpose flag that announces a data descriptor.
+const HAS_DATA_DESCRIPTOR: u16 = 0x0008;
+/// The identifier of the ZIP64 extra field.
+const ZIP64_EXTRA: u16 = 0x0001;
+/// The longest comment an end-of-central-directory record can have.
+const MAX_COMMENT: usize = 0xFFFF;
+
+/// Adds the reasons to refuse `bytes`, a package that bayan-opc opened as `zip`, for bytes outside its structures and for structures that hold free-form bytes.
+pub fn check(bytes: &[u8], zip: &ZipArchive<'_>, reasons: &mut BTreeSet<Rejection>) {
+    let Some(directory) = directory(bytes, reasons) else {
+        reasons.insert(Rejection::BytesOutsidePackage);
+        return;
+    };
+    let accounted = central_headers(bytes, zip, &directory, reasons)
+        .is_some_and(|headers| entries(bytes, zip, &directory, &headers));
+    if !accounted {
+        reasons.insert(Rejection::BytesOutsidePackage);
+    }
+}
+
+/// Where the central directory is.
+struct Directory {
+    /// The offset of its first header.
+    start: usize,
+    /// The offset where its headers must end: the ZIP64 end record if there is one, otherwise the end-of-central-directory record.
+    end: usize,
+}
+
+/// Finds the central directory from the end records, as bayan-opc did, and adds a reason for an archive comment or ZIP64 extensible data. bayan-opc refuses a file in which another end-record signature follows the record whose comment ends the file, so that record holds the last signature of the file.
+fn directory(bytes: &[u8], reasons: &mut BTreeSet<Rejection>) -> Option<Directory> {
+    let last = bytes.len().checked_sub(END_OF_CENTRAL_DIRECTORY_SIZE)?;
+    let first = last.saturating_sub(MAX_COMMENT);
+    let end = (first..=last)
+        .rev()
+        .find(|&at| u32_at(bytes, at, 0) == Some(END_OF_CENTRAL_DIRECTORY))?;
+    let comment = usize::from(u16_at(bytes, end, 20)?);
+    if end + END_OF_CENTRAL_DIRECTORY_SIZE + comment != bytes.len() {
+        return None;
+    }
+    if comment != 0 {
+        reasons.insert(Rejection::ZipFreeFormBytes);
+    }
+    let locator = end
+        .checked_sub(ZIP64_LOCATOR_SIZE)
+        .filter(|&at| u32_at(bytes, at, 0) == Some(ZIP64_LOCATOR));
+    let directory = match locator {
+        None => Directory {
+            start: usize::try_from(u32_at(bytes, end, 16)?).ok()?,
+            end,
+        },
+        Some(locator) => {
+            let record = usize::try_from(u64_at(bytes, locator, 8)?).ok()?;
+            if u64_at(bytes, record, 4)? != ZIP64_RECORD_WITHOUT_DATA {
+                reasons.insert(Rejection::ZipFreeFormBytes);
+            }
+            Directory {
+                start: usize::try_from(u64_at(bytes, record, 48)?).ok()?,
+                end: record,
+            }
+        }
+    };
+    (directory.start <= directory.end && directory.end <= bytes.len()).then_some(directory)
+}
+
+/// Walks the central directory's headers, in the order of bayan-opc's entries, and checks that they end exactly where the directory must end; adds a reason for an entry's comment and for a central directory signature after the headers. Returns the offset of each entry's local header, in the order of bayan-opc's entries, or `None` if a header was not where bayan-opc found it.
+fn central_headers(
+    bytes: &[u8],
+    zip: &ZipArchive<'_>,
+    directory: &Directory,
+    reasons: &mut BTreeSet<Rejection>,
+) -> Option<Vec<usize>> {
+    let mut headers = Vec::with_capacity(zip.entries().len());
+    let mut at = directory.start;
+    for entry in zip.entries() {
+        if u32_at(bytes, at, 0)? != CENTRAL_HEADER {
+            return None;
+        }
+        let name = usize::from(u16_at(bytes, at, 28)?);
+        let extra = usize::from(u16_at(bytes, at, 30)?);
+        let comment = usize::from(u16_at(bytes, at, 32)?);
+        let name_start = at.checked_add(CENTRAL_HEADER_SIZE)?;
+        let extra_start = name_start.checked_add(name)?;
+        if bytes.get(name_start..extra_start)? != entry.name().as_bytes() {
+            return None;
+        }
+        let extra_end = extra_start.checked_add(extra)?;
+        headers.push(local_header_offset(
+            bytes,
+            at,
+            bytes.get(extra_start..extra_end)?,
+        )?);
+        if comment != 0 {
+            reasons.insert(Rejection::ZipFreeFormBytes);
+        }
+        at = extra_end.checked_add(comment)?;
+    }
+    // bayan-opc accepts nothing between the last header and the end records but a central directory signature that fills the space exactly.
+    match at.cmp(&directory.end) {
+        core::cmp::Ordering::Equal => Some(headers),
+        core::cmp::Ordering::Less => {
+            reasons.insert(Rejection::ZipFreeFormBytes);
+            Some(headers)
+        }
+        core::cmp::Ordering::Greater => None,
+    }
+}
+
+/// The offset of the local header that the central directory header at `at`, with the extra fields `extra`, gives for its entry, as bayan-opc reads it: the 32-bit field, or, when that holds the marker `0xFFFFFFFF`, the value in the ZIP64 extra field, which holds, in this order, the uncompressed size, the compressed size and the offset, each only if its 32-bit field holds the marker (APPNOTE 4.5.3).
+fn local_header_offset(bytes: &[u8], at: usize, extra: &[u8]) -> Option<usize> {
+    let offset = u32_at(bytes, at, 42)?;
+    if offset != u32::MAX {
+        return usize::try_from(offset).ok();
+    }
+    let mut position = 0_usize;
+    for size_field in [24, 20] {
+        if u32_at(bytes, at, size_field)? == u32::MAX {
+            position = position.checked_add(8)?;
+        }
+    }
+    usize::try_from(u64_at(zip64_extra(extra)?, position, 0)?).ok()
+}
+
+/// Walks the local file headers from offset 0 and checks that the entries, each with its header, data and data descriptor, follow one another without a gap up to the central directory, each starting exactly where its central directory header says (`headers`, in the order of bayan-opc's entries), and that they are exactly bayan-opc's entries, each once.
+fn entries(bytes: &[u8], zip: &ZipArchive<'_>, directory: &Directory, headers: &[usize]) -> bool {
+    // Each entry, with the offset of its data, by the offset of its local header. bayan-opc's raw data of an entry is a slice of `bytes`, so its position in `bytes` is the difference of the two addresses.
+    let base = bytes.as_ptr().addr();
+    let mut by_header = BTreeMap::new();
+    for (index, &header) in headers.iter().enumerate() {
+        let Ok(data) = zip.raw_data(index) else {
+            return false;
+        };
+        let Some(data_start) = data.as_ptr().addr().checked_sub(base) else {
+            return false;
+        };
+        if by_header.insert(header, (index, data_start)).is_some() {
+            return false;
+        }
+    }
+    let mut visited = 0_usize;
+    let mut at = 0_usize;
+    while at < directory.start {
+        // The walk only moves forward, so each entry is reached at most once.
+        let Some(&(index, data_start)) = by_header.get(&at) else {
+            return false;
+        };
+        let Some(next) = entry_at(bytes, zip, at, index, data_start) else {
+            return false;
+        };
+        visited += 1;
+        at = next;
+    }
+    at == directory.start && visited == zip.entries().len()
+}
+
+/// The end of the entry `index`, whose local header is at `at` and whose data bayan-opc found at `data_start`: the local header must end exactly there.
+fn entry_at(
+    bytes: &[u8],
+    zip: &ZipArchive<'_>,
+    at: usize,
+    index: usize,
+    data_start: usize,
+) -> Option<usize> {
+    if u32_at(bytes, at, 0)? != LOCAL_HEADER {
+        return None;
+    }
+    let flags = u16_at(bytes, at, 6)?;
+    let name = usize::from(u16_at(bytes, at, 26)?);
+    let extra = usize::from(u16_at(bytes, at, 28)?);
+    let extra_start = at.checked_add(LOCAL_HEADER_SIZE)?.checked_add(name)?;
+    if extra_start.checked_add(extra)? != data_start {
+        return None;
+    }
+    let entry = zip.entries().get(index)?;
+    let data_end = data_start.checked_add(usize::try_from(entry.compressed_size()).ok()?)?;
+    if flags & HAS_DATA_DESCRIPTOR == 0 {
+        return Some(data_end);
+    }
+    let zip64 = zip64_extra(bytes.get(extra_start..data_start)?).is_some();
+    let length = descriptor_length(bytes, data_end, entry, zip64)?;
+    data_end.checked_add(length)
+}
+
+/// The data of the ZIP64 extra field among the extra fields `extra`, if they hold one. In a local header, it makes the data descriptor's sizes 8 bytes wide.
+fn zip64_extra(extra: &[u8]) -> Option<&[u8]> {
+    let mut at = 0_usize;
+    while let (Some(id), Some(size)) = (u16_at(extra, at, 0), u16_at(extra, at, 2)) {
+        let start = at.checked_add(4)?;
+        let end = start.checked_add(usize::from(size))?;
+        if id == ZIP64_EXTRA {
+            return extra.get(start..end);
+        }
+        at = end;
+    }
+    None
+}
+
+/// The length of the data descriptor at `at`, read in the order bayan-opc reads it: the expected width of its sizes first (8 bytes with a ZIP64 extra field, else 4), with a signature before it first, and its values equal to the central directory's.
+fn descriptor_length(
+    bytes: &[u8],
+    at: usize,
+    entry: &bayan_opc::zip::ZipEntry,
+    zip64: bool,
+) -> Option<usize> {
+    let widths: [usize; 2] = if zip64 { [8, 4] } else { [4, 8] };
+    let size_at = |offset: usize, width: usize| -> Option<u64> {
+        if width == 8 {
+            u64_at(bytes, at, offset)
+        } else {
+            u32_at(bytes, at, offset).map(u64::from)
+        }
+    };
+    let matches = |start: usize, width: usize| -> bool {
+        u32_at(bytes, at, start) == Some(entry.crc32())
+            && size_at(start + 4, width) == Some(entry.compressed_size())
+            && size_at(start + 4 + width, width) == Some(entry.uncompressed_size())
+    };
+    for width in widths {
+        if u32_at(bytes, at, 0) == Some(DATA_DESCRIPTOR) && matches(4, width) {
+            return Some(4 + 4 + 2 * width);
+        }
+        if matches(0, width) {
+            return Some(4 + 2 * width);
+        }
+    }
+    None
+}
+
+/// The little-endian field of `N` bytes at `at + offset`, if the file holds it.
+fn field<const N: usize>(bytes: &[u8], at: usize, offset: usize) -> Option<[u8; N]> {
+    let start = at.checked_add(offset)?;
+    bytes.get(start..start.checked_add(N)?)?.try_into().ok()
+}
+
+fn u16_at(bytes: &[u8], at: usize, offset: usize) -> Option<u16> {
+    field(bytes, at, offset).map(u16::from_le_bytes)
+}
+
+fn u32_at(bytes: &[u8], at: usize, offset: usize) -> Option<u32> {
+    field(bytes, at, offset).map(u32::from_le_bytes)
+}
+
+fn u64_at(bytes: &[u8], at: usize, offset: usize) -> Option<u64> {
+    field(bytes, at, offset).map(u64::from_le_bytes)
+}

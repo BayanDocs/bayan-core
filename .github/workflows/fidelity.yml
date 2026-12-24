@@ -1,10 +1,10 @@
-# Runs the Fidelity Lab's comparison over the public corpus (work package LAB-004, Fidelity Lab specification §6 and §9) and publishes the HTML report and the JSON summary as the artifact `fidelity-report`.
-# - The public corpus comes from its pinned sources with lab/corpus/public/import.sh, the way LAB-001's tools build it, and every document is checked against the SHA-256 in lab/corpus/public/manifest.json (`corpus verify`); the import must leave the committed manifest and frequency report unchanged. Once the public bucket exists (lab/corpus/storage.md), the job reads the documents from it instead.
+# Two jobs over the public corpus. "Fidelity report" runs the Fidelity Lab's comparison (work package LAB-004, Fidelity Lab specification §6 and §9) and publishes the HTML report and the JSON summary as the artifact `fidelity-report`. "Document safety check" (LAB-002 AC-5) runs `bayan-lab corpus vet` over the corpus and fails unless its result equals the committed approved list (lab/corpus/approved.tsv), which decides which documents Microsoft Word may open on the Fidelity Lab's reference machine (ADR-0031), and the committed rejection report (lab/corpus/public/rejected.tsv), byte for byte; lab/corpus/vetting.md describes the check.
+# - In both jobs, the public corpus comes from its pinned sources with lab/corpus/public/import.sh, the way LAB-001's tools build it, and every document is checked against the SHA-256 in lab/corpus/public/manifest.json (`corpus verify`); the import must leave the committed manifest and frequency report unchanged. Once the public bucket exists (lab/corpus/storage.md), the jobs read the documents from it instead.
 # - Word's side: ground truth from the reference machine (LAB-002), which does not exist yet, so no document is compared with Word's layout. BayanDocs' side: bayan-cli cannot lay out documents until Phase 1, so every document counts as laid out on no pages. The report's scores are therefore zero, and only M7, the agreement with the w:lastRenderedPageBreak hints that the documents themselves carry, has data. As ground truth and layouts arrive, the steps "Word's layouts" and "BayanDocs' layouts" fill their folders.
 # - It compares with no baseline yet: work package LAB-106 decides where the baselines of the fidelity gate are stored, and `bayan-lab report --baseline` is ready for it.
-# - The report and the summary hold public-corpus results only, and name documents by their public identifiers (SHA-256 and their source's path).
+# - The report and the summary hold public-corpus results only, and name documents by their public identifiers (SHA-256 and their source's path). The safety check's lists and messages name documents by SHA-256 only, with reasons from a fixed list of messages.
 # It runs on pull requests that change the lab, the package and XML readers that M7 uses, bayan-units (which bayan-lab-layout converts every layout's BLU with), or the workspace's build settings, on pushes to main, weekly, and on demand. It is not a required check: a path filter skips it on most pull requests, and required checks are a setting of main's ruleset, which is the owner's.
-# Workflow conventions (AGENTS.md): permissions only to read the repository; no credentials kept after checkout; GitHub's own actions only, pinned to full commit SHAs with the version in a comment; a timeout; one concurrency group; no secrets; no cache. Before anything of the workspace is built, the job runs the supply-chain checks of the gate's first step, as the CodeQL and fuzzing jobs do (bayan-core#22): building runs the dependencies' build scripts and procedural macros, and the gate checks a pull request's Cargo.lock only in parallel with this job.
+# Workflow conventions (AGENTS.md): permissions only to read the repository; no credentials kept after checkout; GitHub's own actions only, pinned to full commit SHAs with the version in a comment; a timeout; one concurrency group; no secrets; no cache. Before anything of the workspace is built, each job runs the supply-chain checks of the gate's first step, as the CodeQL and fuzzing jobs do (bayan-core#22): building runs the dependencies' build scripts and procedural macros, and the gate checks a pull request's Cargo.lock only in parallel with these jobs. Each job builds the corpus itself rather than handing it to the other, so that neither depends on what the other produced.
 name: fidelity
 
 on:
@@ -135,3 +135,82 @@ jobs:
           path: ${{ runner.temp }}/report
           if-no-files-found: error
           retention-days: 30
+
+  vet:
+    name: Document safety check (public corpus)
+    runs-on: ubuntu-24.04
+    # The supply-chain checks, the build of bayan-lab (a few minutes), the import of the corpus (about a minute) and the check (seconds) take about ten minutes; a run that hangs is still stopped.
+    timeout-minutes: 30
+    permissions:
+      contents: read # check out the repository
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The full history: `cargo xtask check-lockfile-age` compares each Cargo.lock with the merge base of the pull request (for other runs, with origin/main) and finds the commit that added each new package version.
+          fetch-depth: 0
+          persist-credentials: false
+
+      # rustup checks every component against the SHA-256 in the toolchain's release manifest.
+      - name: Install the Rust toolchain pinned in rust-toolchain.toml
+        run: |
+          rustup set auto-self-update disable
+          rustup toolchain install
+          rustc --version
+
+      # They read every Cargo workspace of the repository and build nothing: `cargo metadata` downloads crate files, but runs none of their code.
+      - name: Every dependency is pinned exactly (cargo xtask check-exact-pins)
+        run: cargo xtask check-exact-pins
+
+      - name: Cargo builds exactly what each Cargo.lock lists, and every new package version is at least 24 hours old, with the checksum crates.io published (cargo xtask check-lockfile-age)
+        run: cargo xtask check-lockfile-age
+
+      - name: Build bayan-lab
+        run: cargo build --release --locked --package bayan-lab
+
+      # Every source at its pinned commit, every document checked against the manifest's SHA-256 by `corpus verify` at the end of the import; the committed manifest and report must come out unchanged.
+      - name: Build the public corpus from its sources
+        run: |
+          BAYAN_LAB="$PWD/target/release/bayan-lab" lab/corpus/public/import.sh "$RUNNER_TEMP/corpus/sources" "$RUNNER_TEMP/corpus/store"
+          git diff --exit-code -- lab/corpus/public
+
+      # Every document of the manifest, read from the store and checked against its SHA-256 before it is vetted, with the committed list of test-suite samples; the command writes neither list if a document is missing or damaged.
+      - name: Run the document safety check
+        run: |
+          mkdir -p "$RUNNER_TEMP/vet"
+          target/release/bayan-lab corpus vet \
+            --manifest lab/corpus/public/manifest.json \
+            --store "$RUNNER_TEMP/corpus/store" \
+            --samples lab/corpus/public/samples.tsv \
+            --approved "$RUNNER_TEMP/vet/approved.tsv" \
+            --rejected "$RUNNER_TEMP/vet/rejected.tsv" | tee "$RUNNER_TEMP/vet.txt"
+
+      # Byte for byte: nobody edits the lists by hand, and a change to the check, its lists or the corpus that does not regenerate them fails here. The difference names documents by SHA-256 and reasons by the check's fixed messages, never anything a document contains.
+      - name: The committed approved list and rejection report are the check's result
+        run: |
+          status=0
+          compare() {
+            if cmp -s -- "$1" "$RUNNER_TEMP/vet/$2"; then
+              echo "$1: the check's result"
+            else
+              echo "::error file=$1::$1 is not the safety check's result on the public corpus; regenerate it with bayan-lab corpus vet, as lab/corpus/vetting.md says, and review the difference"
+              diff -u -- "$1" "$RUNNER_TEMP/vet/$2" || true
+              status=1
+            fi
+          }
+          compare lab/corpus/approved.tsv approved.tsv
+          compare lab/corpus/public/rejected.tsv rejected.tsv
+          {
+            echo "## Document safety check (public corpus)"
+            echo
+            echo '```text'
+            cat "$RUNNER_TEMP/vet.txt"
+            echo '```'
+            echo
+            if [ "$status" -eq 0 ]; then
+              echo "The committed approved list and rejection report are the check's result."
+            else
+              echo "The committed lists differ from the check's result: see the job log."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"

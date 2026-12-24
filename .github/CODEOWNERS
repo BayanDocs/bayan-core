@@ -61,5 +61,8 @@
 # What the fidelity workflow downloads and how it is checked: import.sh clones each source of the public corpus at its pinned revision, and manifest.json holds the SHA-256 of every document, which `corpus verify` checks before the documents are read.
 /lab/corpus/public/import.sh @Gabrielc1925
 /lab/corpus/public/manifest.json @Gabrielc1925
+# What Microsoft Word may open on the Fidelity Lab's reference machine (ADR-0031, LAB-002): approved.tsv is the approved list that the harness there trusts, which the document safety check in lab/bayan-lab/ generates and the fidelity workflow checks, and samples.tsv is the reviewed list of the places in the sources' test suites that hold exploit, crash or fuzzer samples, which the check keeps out whatever their content.
+/lab/corpus/approved.tsv @Gabrielc1925
+/lab/corpus/public/samples.tsv @Gabrielc1925
 # What the text pipeline workflow downloads and how it is checked: fetch.sh downloads the fonts that manifest.txt pins by size and SHA-256, trying a mirror only when a download fails, never after a checksum mismatch; the two committed fonts are the ones that the gate's determinism step lays out (fonts are untrusted input to the font parsers).
 /spikes/text-pipeline/fonts/ @Gabrielc1925

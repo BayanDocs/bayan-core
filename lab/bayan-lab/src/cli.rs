@@ -57,6 +57,13 @@ Corpus commands:
                       Frequencies by feature, font, script, language and compatibility mode,
                       for manifests without private (T2) documents.
   schema              Print the JSON Schema of the manifest.
+  vet --samples LIST --approved FILE --rejected FILE
+                      Check every document with the document safety check
+                      (lab/corpus/vetting.md): the documents that Word may open on the
+                      reference machine go into the approved list FILE (SHA-256 and tier),
+                      every other into the rejection report (SHA-256 and each reason). LIST
+                      names the parts of the sources' test suites that hold exploit, crash
+                      or fuzzer samples. Fails, writing neither, if a document cannot be read.
 
 Layout JSON commands (lab/schema/layout-json.md):
   pdf-extract [--output FILE] PDF
@@ -475,6 +482,11 @@ fn corpus(
             let arguments =
                 parse(&with_common(&["format", "title"]), &[])?.without_operands("stats")?;
             stats(&arguments, out)
+        }
+        "vet" => {
+            let arguments = parse(&with_common(&["samples", "approved", "rejected"]), &[])?
+                .without_operands("vet")?;
+            crate::vet::command::run(&arguments, out, err)
         }
         "schema" => {
             parse(&[], &[])?.without_operands("schema")?;

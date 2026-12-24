@@ -9,6 +9,7 @@
 //! - [`scan`]: a hardened scanner that opens a package with bayan-opc and reads its parts with bayan-xml, the engine's own readers, within limits, and tags the document with the features it uses, by the names of the [coverage matrix][matrix].
 //! - [`exclusions`]: lists of documents a curator reviewed and kept out of a corpus, by SHA-256, each with its reason.
 //! - [`stats`]: frequencies by feature, font, script, language and compatibility mode, as text, Markdown or JSON.
+//! - [`vet`]: the document safety check of LAB-002, which decides which documents Microsoft Word may open on the Fidelity Lab's reference machine, and writes the approved list and the rejection report.
 //! - [`cli`]: the `bayan-lab corpus …` commands that tie them together.
 //!
 //! **Status:** LAB-001; since CORE-011 the scanner reads packages with bayan-opc and XML with bayan-xml instead of readers of its own, and is fuzzed (`lab_scan` in `fuzz/`).
@@ -41,3 +42,4 @@ pub mod scan;
 pub mod schema;
 pub mod stats;
 pub mod store;
+pub mod vet;

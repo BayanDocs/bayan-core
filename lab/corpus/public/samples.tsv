@@ -1,0 +1,6 @@
+source	pattern	why
+apache-poi	test-data/document/clusterfuzz-testcase-minimized-*	minimized inputs with which OSS-Fuzz (ClusterFuzz) crashed or hung a parser of Apache POI
+apache-poi	test-data/document/crash-*	inputs that crashed a fuzzed parser of Apache POI
+apache-poi	test-data/document/truncated*	truncated documents that made a parser of Apache POI fail, kept as regression tests
+apache-poi	test-data/integration/stress*	documents collected for the stress tests of Apache POI (poi-integration), many of them damaged, kept because they made its parsers fail
+apache-tika	*/test-documents/testWORD_truncated*	a truncated document that made a parser of Apache Tika fail, kept as a regression test
