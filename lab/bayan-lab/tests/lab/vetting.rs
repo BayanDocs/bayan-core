@@ -1095,6 +1095,39 @@ fn instruction_text_counts_only_where_word_reads_it() {
 }
 
 #[test]
+fn field_characters_count_only_where_word_reads_them() {
+    // The review of bayan-core#66: field characters count only where Word reads them, as instruction text does. Misplaced, one could end a field, for the check, before the type that Word reads (DDEAUTO); the earlier check refused these only as fields of no known type.
+    for misplaced in [
+        // Outside a run.
+        r#"<w:fldChar w:fldCharType="end"/>"#,
+        // Inside run properties.
+        r#"<w:r><w:rPr><w:fldChar w:fldCharType="end"/></w:rPr></w:r>"#,
+        // Inside a hyperlink, outside its runs.
+        r#"<w:hyperlink w:anchor="x"><w:fldChar w:fldCharType="end"/></w:hyperlink>"#,
+    ] {
+        let field = field_around(&format!("{misplaced}{}", instruction("DDEAUTO x y")));
+        assert_refused(&body(&field), Rejection::UnreadableField);
+    }
+    // A field begun outside a run.
+    let begun = format!(
+        r#"<w:p><w:fldChar w:fldCharType="begin"/>{}<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>"#,
+        instruction("PAGE")
+    );
+    assert_refused(&body(&begun), Rejection::UnreadableField);
+    // Instruction text inside a field character.
+    let inside = field_around(&format!(
+        r#"<w:r><w:fldChar w:fldCharType="separate"><w:instrText xml:space="preserve">PAGE </w:instrText></w:fldChar></w:r>{}"#,
+        instruction("DDEAUTO x y")
+    ));
+    assert_refused(&body(&inside), Rejection::UnreadableField);
+    // In runs, also inside a hyperlink or a tracked change, they are read.
+    let linked = r#"<w:p><w:hyperlink w:anchor="x"><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>PAGE</w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:hyperlink></w:p>"#;
+    assert_accepted(&body(linked));
+    let inserted = r#"<w:p><w:ins w:id="1" w:author="A"><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>PAGE</w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:ins></w:p>"#;
+    assert_accepted(&body(inserted));
+}
+
+#[test]
 fn content_that_word_fills_in_from_custom_xml_data() {
     // Word 2013's data binding fills a rich text content control with a whole document kept, escaped, in a custom XML part.
     let rich = r#"<w:sdt><w:sdtPr><w15:dataBinding xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml" w:xpath="/root[1]/content[1]" w:storeItemID="{00000000-0000-0000-0000-000000000000}"/><w:richText/></w:sdtPr><w:sdtContent><w:p/></w:sdtContent></w:sdt>"#;

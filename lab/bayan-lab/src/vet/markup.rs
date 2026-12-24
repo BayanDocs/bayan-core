@@ -19,7 +19,7 @@
 //!
 //! and the attributes that link to an address outside the document without a relationship: `href` and `src` on VML elements and `o:href` and `o:althref`, and a non-empty `action` on DrawingML's hyperlinks (`a:hlinkClick`, `a:hlinkHover`, `a:hlinkMouseOver`).
 //!
-//! For the fields ([`super::fields`]), every element is a barrier except those through which a field may run because Word reads their content in place, in the same story: the part roots, the body, paragraphs, runs, tracked changes, hyperlinks, smart tags, custom XML markup and bidirectional embeddings ([`THROUGH`]). Instruction text counts only where Word reads it, as a run's content, `w:instrText` outside deletions and `w:delInstrText` inside one; anywhere else it is refused. Elements inside instruction text are refused, and so is every element but those of [`IN_TYPE`] where a field's type is still being read.
+//! For the fields ([`super::fields`]), every element is a barrier except those through which a field may run because Word reads their content in place, in the same story: the part roots, the body, paragraphs, runs, tracked changes, hyperlinks, smart tags, custom XML markup and bidirectional embeddings ([`THROUGH`]). Instruction text and field characters count only where Word reads them, as a run's content, `w:instrText` outside deletions and `w:delInstrText` inside one; anywhere else they are refused. Elements inside instruction text are refused, and so is every element but those of [`IN_TYPE`] where a field's type is still being read.
 //!
 //! [MS-DOCX]: https://learn.microsoft.com/en-us/openspecs/office_standards/ms-docx/
 //! [MS-OI29500]: https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/
@@ -229,6 +229,11 @@ impl<'r> Markup<'r> {
                 Frame::Deleted
             }
             "fldChar" => {
+                // Word reads field characters only as a run's content (ECMA-376 Part 1 §17.16.18). Anywhere else, such as outside a run or in run properties, the check would begin or end a field that Word does not, or the reverse.
+                if self.frames.last() != Some(&Frame::Run) {
+                    self.refuse(Rejection::UnreadableField);
+                    return Frame::Quiet;
+                }
                 let visibility = self.visibility();
                 match field_attribute(start, "fldCharType") {
                     Ok(Some(kind)) => match kind.decoded().trim() {
