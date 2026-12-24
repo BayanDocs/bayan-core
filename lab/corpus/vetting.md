@@ -82,6 +82,7 @@ Word finds a part by the relationship that leads to it, not by its content type,
 | printer settings: binary data that Word hands to the printer driver | Printer settings parts and relationships. |
 | mail-merge settings or recipient data: a data source and a query that Word runs | `w:mailMerge`, mail-merge relationships and recipient data. |
 | a subdocument or a frame set, which loads other files | `w:subDoc`, `w:frameset` and their relationships. |
+| an attached template or an XSL transform for saving: files outside the document that Word may load | `w:attachedTemplate` and `w:saveThroughXslt` in the settings, whatever relationship their `r:id` names (an attached template's relationship, which points outside the package, is refused too). |
 | an XML schema library, which names files that Word may load | `sl:schemaLibrary`. |
 | an online video | `wp15:webVideoPr` and video relationships. |
 | a link to an address outside the document: a HYPERLINK field, a VML href or src, or a DrawingML hyperlink action | Links written in the markup rather than as relationships: a non-empty `href` or `src` on a VML element, `o:href` and `o:althref`, a non-empty `action` on a DrawingML hyperlink, and `HYPERLINK` fields that are not links within the document (below). |

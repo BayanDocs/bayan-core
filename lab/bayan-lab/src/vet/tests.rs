@@ -296,14 +296,15 @@ fn kind(reason: Rejection) -> usize {
         Rejection::PrinterSettings => 31,
         Rejection::MailMerge => 32,
         Rejection::SubdocumentOrFrame => 33,
-        Rejection::SchemaLibrary => 34,
-        Rejection::OnlineVideo => 35,
-        Rejection::OutsideLink => 36,
-        Rejection::ActiveField(_) => 37,
-        Rejection::UnknownField => 38,
-        Rejection::ComputedFieldType => 39,
-        Rejection::SplitField => 40,
-        Rejection::UnreadableField => 41,
+        Rejection::AttachedTemplate => 34,
+        Rejection::SchemaLibrary => 35,
+        Rejection::OnlineVideo => 36,
+        Rejection::OutsideLink => 37,
+        Rejection::ActiveField(_) => 38,
+        Rejection::UnknownField => 39,
+        Rejection::ComputedFieldType => 40,
+        Rejection::SplitField => 41,
+        Rejection::UnreadableField => 42,
     }
 }
 
@@ -313,8 +314,8 @@ fn every_reason_is_listed_with_a_fixed_and_distinct_message() {
     // In the order of the report, each once.
     assert!(all.windows(2).all(|pair| pair[0] < pair[1]));
     let kinds: BTreeSet<usize> = all.iter().map(|reason| kind(*reason)).collect();
-    assert_eq!(kinds, (0..=41).collect());
-    assert_eq!(all.len(), 41 + ACTIVE.len());
+    assert_eq!(kinds, (0..=42).collect());
+    assert_eq!(all.len(), 42 + ACTIVE.len());
     let messages: BTreeSet<String> = all.iter().map(|reason| reason.message()).collect();
     assert_eq!(messages.len(), all.len());
     for message in &messages {

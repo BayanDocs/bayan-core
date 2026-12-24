@@ -1456,6 +1456,15 @@ fn markup_that_loads_runs_or_links() {
         ),
         Rejection::SchemaLibrary,
     );
+    // An attached template and a transform for saving, whatever relationship their r:id names (here none).
+    assert_refused_only(
+        &settings(r#"<w:attachedTemplate r:id="rId9"/>"#),
+        Rejection::AttachedTemplate,
+    );
+    assert_refused_only(
+        &settings(r#"<w:saveThroughXslt r:id="rId9" w:solutionID="x"/>"#),
+        Rejection::AttachedTemplate,
+    );
     let web_settings = Docx::new("<w:p/>").typed_part("word/document.xml", "word/webSettings.xml", &rel::of("webSettings"), WEB_SETTINGS_TYPE, format!(r#"<w:webSettings {STORY}><w:frameset><w:frame><w:sourceFileName r:id="rId1"/></w:frame></w:frameset></w:webSettings>"#).as_bytes());
     assert_refused_only(&web_settings.bytes(), Rejection::SubdocumentOrFrame);
     assert_refused_only(

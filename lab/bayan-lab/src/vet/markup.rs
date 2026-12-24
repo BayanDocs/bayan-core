@@ -8,6 +8,7 @@
 //! - ActiveX controls: `w:control`;
 //! - `w:altChunk`, content that Word converts from another format;
 //! - `w:subDoc`, a subdocument of a master document, and `w:frameset`, the frames of a frame set, which load other files;
+//! - `w:attachedTemplate`, the template attached to the document, and `w:saveThroughXslt`, an XSL transform that Word applies when it saves, both files outside the document, whatever relationship their `r:id` names;
 //! - `w:mailMerge`, mail-merge settings, whose data source and query Word opens and runs;
 //! - macro bindings of legacy form fields: `w:entryMacro` and `w:exitMacro`;
 //! - embedded fonts in the font table (`w:embedRegular`, `w:embedBold`, `w:embedItalic`, `w:embedBoldItalic`), and the setting `w:embedTrueTypeFonts` switched on, which would make Word embed the fonts it used, Microsoft's included, in the re-saved copy;
@@ -161,6 +162,9 @@ impl<'r> Markup<'r> {
             (Some(Ns::W), "control") => Some(Rejection::ActiveX),
             (Some(Ns::W), "altChunk") => Some(Rejection::AltChunk),
             (Some(Ns::W), "subDoc" | "frameset") => Some(Rejection::SubdocumentOrFrame),
+            (Some(Ns::W), "attachedTemplate" | "saveThroughXslt") => {
+                Some(Rejection::AttachedTemplate)
+            }
             (Some(Ns::W), "mailMerge") => Some(Rejection::MailMerge),
             (Some(Ns::W), "entryMacro" | "exitMacro") => Some(Rejection::Macros),
             (Some(Ns::W), "embedRegular" | "embedBold" | "embedItalic" | "embedBoldItalic") => {
