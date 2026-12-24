@@ -92,6 +92,7 @@ sha256	reason
 513c4f729e36131664c8287fa5dfd07a7347564a297909486b5c84e19ec28f46	an EMF or WMF picture, whose records can name files outside the document
 527a906b3cc31d0a72a47290a6c8a53854a89a31178a60fa3cb314d70b57a413	a relationship to a target outside the package (TargetMode="External")
 553f2ad4f7d797063b3719ebe59983701ef7c32c9890d252b656bd0577e56fff	a content control that Word fills in from custom XML data when it opens the document, data that can hold a whole document (Word 2013's data binding)
+553f2ad4f7d797063b3719ebe59983701ef7c32c9890d252b656bd0577e56fff	a content control of a kind that Word fills in from custom XML data with more than plain text when it opens the document, such as a picture control
 56d905f172bb8f89beba57f6fc1e586dcb857c26ee6b86e92de0fc10bbd3ea9a	a relationship to a target outside the package (TargetMode="External")
 5789459f7a919931d64b0427edcfecf926c0b0944c3928ad136b3505efa8cbbd	an SVG picture, which can refer to resources outside the document
 5a91300239f826e31b0551d379c049e03bbcf13ebb635e3565f5ce78057ca855	a relationship to a target outside the package (TargetMode="External")
@@ -129,6 +130,7 @@ sha256	reason
 7bdaf60ef968ea43882309b48677229c7d194394ee032633a2252c3f4f8536f2	an EMF or WMF picture, whose records can name files outside the document
 7d4db497e5b89b5dfac154779a3fc4be4721eac94e43c92f7f8291e5aa384158	a field that fetches content from outside the document or runs something: MACROBUTTON
 7db84f21ed07484ce9fa95d795f78fdb6d1d60537832d1c5bd9e53d98fff6f32	a content control that Word fills in from custom XML data when it opens the document, data that can hold a whole document (Word 2013's data binding)
+7db84f21ed07484ce9fa95d795f78fdb6d1d60537832d1c5bd9e53d98fff6f32	a content control of a kind that Word fills in from custom XML data with more than plain text when it opens the document, such as a picture control
 7db84f21ed07484ce9fa95d795f78fdb6d1d60537832d1c5bd9e53d98fff6f32	an EMF or WMF picture, whose records can name files outside the document
 7ff4f180062462af9e9e6adf403d9fed8dd373195b9cfecf58a85944557770eb	a relationship to a target outside the package (TargetMode="External")
 7ff4f180062462af9e9e6adf403d9fed8dd373195b9cfecf58a85944557770eb	a link to an address outside the document: a HYPERLINK field, a VML href or src, or a DrawingML hyperlink action
@@ -194,6 +196,7 @@ b4d4c9da84645518b150b6e8c6296bda7ad57cc24d5cd53ad41ac6ab9566c198	a relationship 
 bacc7e588563ef49f0f5ba6c602901e64d9dae6ff0bf043d9ab4acbe94b59891	a relationship to a target outside the package (TargetMode="External")
 bacc7e588563ef49f0f5ba6c602901e64d9dae6ff0bf043d9ab4acbe94b59891	an attached template or an XSL transform for saving: files outside the document that Word may load
 bcbf6b7f1c807f85850253f512c603c04d16976f044386ca4dbd75c5840b8072	a relationship to a target outside the package (TargetMode="External")
+bd2a781e05a5bd8c8fedb3fa435687e23d2ccd043edc0f1b1d5ac3efd3f54ebb	a content control of a kind that Word fills in from custom XML data with more than plain text when it opens the document, such as a picture control
 bd2a781e05a5bd8c8fedb3fa435687e23d2ccd043edc0f1b1d5ac3efd3f54ebb	an EMF or WMF picture, whose records can name files outside the document
 bfba722b14b37dfb18cef1a803f8553535dcb6f74fadb39f9cc6e178a8d829c6	a relationship to a target outside the package (TargetMode="External")
 c078ff342d6ea6ad267e3c6ab89dcf1640fc242ac2ad3e248fa04b11fc6a2ca6	a relationship to a target outside the package (TargetMode="External")
