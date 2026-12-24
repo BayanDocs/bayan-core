@@ -19,6 +19,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -241,13 +242,18 @@ class Seeds(Isolated):
         scan_inputs = [seed.read_bytes() for seed in (self.folder / "lab_scan").iterdir()]
         packages = [data for data in scan_inputs if data.startswith(b"PK")]
         parts = [data for data in scan_inputs if not data.startswith(b"PK")]
-        self.assertEqual(len(packages), documents)
+        self.assertEqual(len(packages), documents + len(ci.container_variants()))
+        # The container variants of the safety check have valid checksums, so that bayan-opc accepts them.
+        for variant in ci.container_variants():
+            self.assertIn(variant, packages)
+            with zipfile.ZipFile(io.BytesIO(variant)) as archive:
+                self.assertIsNone(archive.testzip())
         self.assertGreater(len(parts), documents)
         for data in parts:
             self.assertLess(data[0], len(ci.SCAN_PARTS))
             self.assertTrue(data[1:].lstrip(b"\xef\xbb\xbf").startswith(b"<"), data[:40])
         self.assertLessEqual({0, 1, 3, 4, 5, 6, 7, 8, 9, 13}, {data[0] for data in parts})
-        for part in ci.synthetic_hint_parts():
+        for part in ci.synthetic_hint_parts() + ci.synthetic_vetting_parts():
             self.assertIn(bytes([0]) + part, parts)
         for name, target in ci.TARGETS.items():
             for seed in (self.folder / name).iterdir():
