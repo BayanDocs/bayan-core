@@ -2,7 +2,7 @@
 //!
 //! A content type is compared without regard to the case of ASCII letters, as ECMA-376 Part 2 §10.1.2.2 compares media types, and must match an entry exactly otherwise (a parameter such as `; charset=…` makes it unknown). A relationship type is compared exactly, as Part 2 §6.5.3 says: "the two URIs are treated as strings and considered identical if and only if the strings have the same sequence of characters". Whatever is not listed is refused, with the reason of its known kind where it has one ("a part of a kind that the check does not know to be inert" otherwise).
 //!
-//! The lists hold what a `.docx` document is made of: the WordprocessingML parts of ECMA-376 Part 1 §11 and §15 and of Word's own extensions ([MS-DOCX]), in their Transitional and Strict spellings; DrawingML charts, SmartArt and their Microsoft extensions; themes; custom XML data; the document properties; and pictures in the raster formats that Word writes, each of which must begin with its format's signature. SVG pictures and metafiles (EMF and WMF) are refused: SVG can refer to resources outside the document, metafile records can name files outside it, and the check does not read pictures.
+//! The lists hold what a `.docx` document is made of: the WordprocessingML parts of ECMA-376 Part 1 §11 and §15 and of Word's own extensions ([MS-DOCX]), in their Transitional and Strict spellings; DrawingML charts, SmartArt and their Microsoft extensions; themes; custom XML data; the document properties; and pictures in GIF, JPEG, PNG and JPEG XR, each of which must begin with its format's signature. SVG pictures and metafiles (EMF and WMF) are refused: SVG can refer to resources outside the document, metafile records can name files outside it, and the check does not read pictures. BMP and TIFF, which Word reads too, are refused as unknown kinds: no approved document uses them, and fewer formats leave fewer of Word's decoders within a crafted picture's reach (residual risk 1 of ADR-0031).
 
 use super::Rejection;
 
@@ -91,13 +91,11 @@ const XML: [&str; 34] = [
     "application/xml",
 ];
 
-/// The pictures the check accepts, by content type, in lower case and sorted, with the signatures with which a picture of the format begins: the raster formats that Word writes. The check does not decode them; a flaw in Word's decoders is residual risk 1 of ADR-0031. Metafiles (EMF and WMF) are refused: their records can name files outside the document, such as colour profiles that Windows' graphics layer may open, and the check does not read them.
-const PICTURES: [(&str, &[&[u8]]); 6] = [
-    ("image/bmp", &[b"BM"]),
+/// The pictures the check accepts, by content type, in lower case and sorted, with the signatures with which a picture of the format begins: the raster formats that Word writes and that the documents use. The check does not decode them; a flaw in Word's decoders is residual risk 1 of ADR-0031. Metafiles (EMF and WMF) are refused: their records can name files outside the document, such as colour profiles that Windows' graphics layer may open, and the check does not read them. BMP and TIFF are not listed: no approved document uses them.
+const PICTURES: [(&str, &[&[u8]]); 4] = [
     ("image/gif", &[b"GIF87a", b"GIF89a"]),
     ("image/jpeg", &[b"\xFF\xD8\xFF"]),
     ("image/png", &[b"\x89PNG\r\n\x1a\n"]),
-    ("image/tiff", &[b"II*\x00", b"MM\x00*"]),
     // JPEG XR (HD Photo, ITU-T T.832 Annex A): "II", 0xBC and the version.
     ("image/vnd.ms-photo", &[b"II\xBC\x00", b"II\xBC\x01"]),
 ];
@@ -499,6 +497,9 @@ mod tests {
             PartKind::Refused(Rejection::SvgPicture)
         );
         assert!(matches!(part("image/png"), PartKind::Picture(_)));
+        // BMP and TIFF are no longer accepted.
+        assert_eq!(part("image/bmp"), PartKind::Unknown);
+        assert_eq!(part("image/tiff"), PartKind::Unknown);
         assert_eq!(part("application/x-unknown"), PartKind::Unknown);
         assert_eq!(part("text/xml"), PartKind::Unknown);
     }
@@ -513,9 +514,6 @@ mod tests {
             ("image/gif", b"GIF89a"),
             ("image/gif", b"GIF87a"),
             ("image/vnd.ms-photo", b"II\xBC\x01"),
-            ("image/bmp", b"BM\x00\x00"),
-            ("image/tiff", b"II*\x00"),
-            ("image/tiff", b"MM\x00*"),
         ] {
             assert!(part(content_type).begins(picture), "{content_type}");
         }
@@ -523,6 +521,13 @@ mod tests {
         assert!(!part("image/png").begins(jpeg));
         assert!(!part("image/jpeg").begins(png));
         for (content_type, _) in PICTURES {
+            // BMP and TIFF, which the check no longer accepts.
+            for other in [&b"BM\x00\x00"[..], b"II*\x00", b"MM\x00*"] {
+                assert!(
+                    !part(content_type).begins(other),
+                    "{content_type} {other:?}"
+                );
+            }
             // Metafiles, whatever content type they are given.
             let mut emf = vec![1, 0, 0, 0];
             emf.resize(40, 0);

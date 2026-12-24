@@ -1552,6 +1552,34 @@ fn emf() -> Vec<u8> {
 }
 
 #[test]
+fn bmp_and_tiff_pictures_are_refused() {
+    // The review of bayan-core#66: no approved document uses BMP or TIFF, and fewer formats leave fewer of Word's decoders within a crafted picture's reach.
+    let picture = |content_type: &str, bytes: &[u8]| {
+        Docx::new("<w:p/>")
+            .typed_part(
+                "word/document.xml",
+                "word/media/image1.bin",
+                &rel::of("image"),
+                content_type,
+                bytes,
+            )
+            .bytes()
+    };
+    for (content_type, bytes) in [
+        ("image/bmp", &b"BM\x00\x00\x00\x00"[..]),
+        ("image/tiff", b"II*\x00\x08\x00"),
+        ("image/tiff", b"MM\x00*\x00\x08"),
+    ] {
+        assert_refused_only(&picture(content_type, bytes), Rejection::UnacceptedPart);
+        // Under an accepted picture's content type, they are no picture of the declared format.
+        assert_refused_only(&picture("image/png", bytes), Rejection::NotAPicture);
+    }
+    // GIF and JPEG XR are accepted, each by its own signature.
+    assert_accepted(&picture("image/gif", b"GIF89a\x01\x00"));
+    assert_accepted(&picture("image/vnd.ms-photo", b"II\xBC\x01\x08\x00"));
+}
+
+#[test]
 fn metafiles_are_refused_whatever_they_are_called() {
     // The security review of bayan-core#66: EMF and WMF records can name files outside the document, and the check does not read them.
     let picture = |content_type: &str, bytes: &[u8]| {
