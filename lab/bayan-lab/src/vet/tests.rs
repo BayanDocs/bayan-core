@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use super::Rejection;
 use super::fields::{ACCEPTED, ACTIVE, Instruction, MAX_INSTRUCTION};
 use super::lists::{Verdicts, parse_approved_list, parse_rejection_report};
+use super::markup::{IN_TYPE, THROUGH};
 use super::policy::{Samples, names_crash_or_fuzz, pattern_matches};
 use crate::hash::Sha256;
 use crate::manifest::Tier;
@@ -25,6 +26,28 @@ fn the_field_lists_are_sorted_disjoint_and_upper_case() {
     }
     for name in ACTIVE {
         assert!(!ACCEPTED.contains(&name), "{name}");
+    }
+}
+
+#[test]
+fn the_markup_lists_are_sorted_and_unique() {
+    // The handler looks elements up in them by binary search.
+    for list in [&THROUGH[..], &IN_TYPE[..]] {
+        assert!(list.windows(2).all(|pair| pair[0] < pair[1]), "{list:?}");
+    }
+    // The elements that make up fields are handled before either list is consulted.
+    for element in [
+        "fldChar",
+        "fldSimple",
+        "instrText",
+        "delInstrText",
+        "ins",
+        "del",
+        "moveFrom",
+        "moveTo",
+        "rPr",
+    ] {
+        assert!(!THROUGH.contains(&element), "{element}");
     }
 }
 
