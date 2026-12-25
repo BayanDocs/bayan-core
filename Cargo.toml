@@ -66,7 +66,7 @@ vello_cpu = { version = "=0.5.0", default-features = false, features = ["libm", 
 # vello_cpu's SIMD layer, named here only to switch on the scalar `Fallback` level (`force_support_fallback`), so that the spike can compare vello_cpu with and without SIMD, and run-time detection of the best level on x86 (`std`). vello_cpu 0.5.0 requires 1.1 or later. Published 2026-12-21; Apache-2.0 OR MIT.
 fearless_simd = { version = "=1.4.0", default-features = false, features = ["std", "force_support_fallback"] }
 
-# Lint levels for every crate (`[lints] workspace = true`). bayan-ffi and bayan-wasm keep a copy of these tables with only `unsafe_code` changed, because Cargo cannot override one inherited lint; `cargo xtask verify` checks that the copies stay identical. Keep each entry on one line.
+# Lint levels for every crate (`[lints] workspace = true`). bayan-ffi and bayan-wasm keep a copy of these tables with only `unsafe_code` changed, because Cargo cannot override one inherited lint, and the parser crates bayan-opc and bayan-xml one with two lints added against indexing and slicing that can panic (PARSER_LINTS in xtask/src/policy.rs), because Cargo cannot add one either; `cargo xtask verify` checks that the copies stay identical but for those lines. Keep each entry on one line.
 # "warn" lints fail the gate, which runs Clippy with `-D warnings`; locally they stay warnings while you work.
 [workspace.lints.rust]
 # No unsafe code outside the binding crates (ADR-0006 §2). `forbid`, unlike `deny`, cannot be switched off again inside the code.

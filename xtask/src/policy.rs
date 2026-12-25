@@ -1,4 +1,4 @@
-//! Guardrail checks on the configuration itself. They make sure that Clippy reads only the root `clippy.toml`, that the lint rules really apply to every crate, that the binding crates' copies of them have not drifted, that the toolchain and `rust-version` agree, and that `clippy.toml` still forbids everything ADR-0005 requires. The lint canaries (`canary.rs`) then prove that the configuration has the intended effect.
+//! Guardrail checks on the configuration itself. They make sure that Clippy reads only the root `clippy.toml`, that the lint rules really apply to every crate, that the binding crates' and the parser crates' copies of them have not drifted, that the toolchain and `rust-version` agree, and that `clippy.toml` still forbids everything ADR-0005 requires. The lint canaries (`canary.rs`) then prove that the configuration has the intended effect.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -8,6 +8,12 @@ use crate::{json, process, toml_subset};
 
 /// The only crates that may contain unsafe code (ADR-0006 §2). Their manifests carry a copy of the workspace lint tables with `unsafe_code = "deny"`, because Cargo cannot override one inherited lint. Adding a crate here needs an ADR amendment.
 pub const BINDING_CRATES: [&str; 2] = ["bayan-ffi", "bayan-wasm"];
+
+/// The crates that parse hostile input, whose code that ships may not index or slice where that can panic (finding L7 of the architecture review of 2026-10-27, CORE-L7). Their manifests carry a copy of the workspace lint tables with [`PARSER_LINTS`] added to `[lints.clippy]`, because Cargo cannot add a lint to the inherited tables. A new parser crate joins by being added here, with its manifest's `[lints]` copied from bayan-opc's; the Fidelity Lab's crates are not on the list yet.
+pub const PARSER_CRATES: [&str; 2] = ["bayan-opc", "bayan-xml"];
+
+/// The entries that the parser crates' copies of the workspace lint tables add to `[lints.clippy]`, each set to `"deny"`: Clippy's lints against indexing and slicing that can panic, on slices and arrays (`indexing_slicing`) and on strings, at a byte that is not the boundary of a character (`string_slice`). Tests may index, because `clippy.toml` sets `allow-indexing-slicing-in-tests`; Clippy has no such setting for `string_slice`, so tests slice strings with `get` too.
+pub const PARSER_LINTS: [&str; 2] = ["indexing_slicing", "string_slice"];
 
 /// The tool tables of `[workspace.lints]`.
 const LINT_TOOLS: [&str; 3] = ["rust", "clippy", "rustdoc"];
@@ -129,6 +135,7 @@ pub fn check(workspace: &Workspace, native_only: &[&str]) -> Result<Vec<String>,
         check_float_bans_forbidden(&workspace.cargo_toml),
         check_lint_inheritance(&workspace.members, native_only),
         check_binding_copies(&workspace.cargo_toml, &workspace.members),
+        check_parser_copies(&workspace.cargo_toml, &workspace.members),
         check_rust_version(&workspace.cargo_toml, &workspace.toolchain_toml),
         check_clippy_requirements(&workspace.clippy_config),
     ];
@@ -174,12 +181,14 @@ fn check_float_bans_forbidden(cargo_toml: &str) -> Result<String, String> {
     }
 }
 
-/// Every crate except the binding crates inherits the workspace lints, so no crate can quietly opt out of them. The crate lists in this file must name real crates.
+/// Every crate except the binding crates and the parser crates inherits the workspace lints, so no crate can quietly opt out of them; those two keep copies, which [`check_binding_copies`] and [`check_parser_copies`] compare with the workspace tables. The crate lists in this file must name real crates.
 fn check_lint_inheritance(members: &[Member], native_only: &[&str]) -> Result<String, String> {
     let mut problems = Vec::new();
     let mut inheriting = 0;
     for member in members {
-        if BINDING_CRATES.contains(&member.name.as_str()) {
+        if BINDING_CRATES.contains(&member.name.as_str())
+            || PARSER_CRATES.contains(&member.name.as_str())
+        {
             continue;
         }
         match toml_subset::value(&member.text, "lints", "workspace") {
@@ -192,7 +201,11 @@ fn check_lint_inheritance(members: &[Member], native_only: &[&str]) -> Result<St
             Err(error) => problems.push(format!("{}: {error}", member.manifest.display())),
         }
     }
-    for name in BINDING_CRATES.iter().chain(native_only) {
+    for name in BINDING_CRATES
+        .iter()
+        .chain(&PARSER_CRATES)
+        .chain(native_only)
+    {
         if !members.iter().any(|member| member.name == *name) {
             problems.push(format!(
                 "`{name}` is listed in xtask but is not a workspace member; update the list"
@@ -201,8 +214,9 @@ fn check_lint_inheritance(members: &[Member], native_only: &[&str]) -> Result<St
     }
     if problems.is_empty() {
         Ok(format!(
-            "{inheriting} crates inherit the workspace lints; only {} keep their own copy",
-            BINDING_CRATES.join(" and ")
+            "{inheriting} crates inherit the workspace lints; only the binding crates {} and the parser crates {} keep their own copy",
+            BINDING_CRATES.join(" and "),
+            PARSER_CRATES.join(" and ")
         ))
     } else {
         Err(problems.join("\n"))
@@ -231,6 +245,39 @@ fn check_binding_copies(cargo_toml: &str, members: &[Member]) -> Result<String, 
         Ok(format!(
             "the lint tables of {} match the workspace tables, with `unsafe_code = \"deny\"`",
             BINDING_CRATES.join(" and ")
+        ))
+    } else {
+        Err(problems.join("\n"))
+    }
+}
+
+/// The parser crates' lint tables equal the workspace tables, with exactly the entries of [`PARSER_LINTS`] added to `[lints.clippy]`, each set to "deny".
+fn check_parser_copies(cargo_toml: &str, members: &[Member]) -> Result<String, String> {
+    let mut expected = lint_tables(cargo_toml, "workspace.lints")?;
+    for lint in PARSER_LINTS {
+        expected.insert(format!("clippy.{lint}"), "\"deny\"".to_owned());
+    }
+    let added = PARSER_LINTS
+        .map(|lint| format!("`{lint} = \"deny\"`"))
+        .join(" and ");
+    let mut problems = Vec::new();
+    for member in members
+        .iter()
+        .filter(|member| PARSER_CRATES.contains(&member.name.as_str()))
+    {
+        let actual = lint_tables(&member.text, "lints")
+            .map_err(|error| format!("{}: {error}", member.manifest.display()))?;
+        for difference in differences(&expected, &actual) {
+            problems.push(format!(
+                "{}: {difference}. Copy the [workspace.lints.*] tables of the root Cargo.toml into [lints.*], adding only {added} to [lints.clippy]",
+                member.manifest.display()
+            ));
+        }
+    }
+    if problems.is_empty() {
+        Ok(format!(
+            "the lint tables of {} match the workspace tables, with {added} added",
+            PARSER_CRATES.join(" and ")
         ))
     } else {
         Err(problems.join("\n"))
@@ -708,6 +755,22 @@ all = {level="warn", priority=-1}
 unwrap_used = "warn"
 "#;
 
+    const PARSER: &str = r#"
+[package]
+name = "bayan-opc"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+# The two lines the parser crates add.
+indexing_slicing = "deny"
+string_slice = "deny"
+"#;
+
     fn member(name: &str, text: &str) -> Member {
         Member {
             name: name.to_owned(),
@@ -730,6 +793,8 @@ unwrap_used = "warn"
             inheriting("xtask"),
             member("bayan-ffi", BINDING),
             member("bayan-wasm", &BINDING.replace("bayan-ffi", "bayan-wasm")),
+            member("bayan-opc", PARSER),
+            member("bayan-xml", &PARSER.replace("bayan-opc", "bayan-xml")),
         ]
     }
 
@@ -1040,20 +1105,32 @@ unwrap_used = "warn"
     #[test]
     fn rejects_a_crate_that_does_not_inherit_the_workspace_lints() {
         let mut members = all_members();
-        members.push(member("bayan-xml", "[package]\nname = \"bayan-xml\"\n"));
+        members.push(member("bayan-model", "[package]\nname = \"bayan-model\"\n"));
         members.push(member(
-            "bayan-opc",
-            "[package]\nname = \"bayan-opc\"\n[lints]\nworkspace = false\n",
+            "bayan-engine",
+            "[package]\nname = \"bayan-engine\"\n[lints]\nworkspace = false\n",
         ));
         let problems = check_lint_inheritance(&members, &NATIVE_ONLY).unwrap_err();
-        assert!(problems.contains("bayan-xml must inherit"), "{problems}");
-        assert!(problems.contains("bayan-opc must inherit"), "{problems}");
+        assert!(problems.contains("bayan-model must inherit"), "{problems}");
+        assert!(problems.contains("bayan-engine must inherit"), "{problems}");
+        // The binding crates and the parser crates keep copies instead, which the next checks compare.
+        assert!(
+            !problems.contains("bayan-ffi") && !problems.contains("bayan-opc"),
+            "{problems}"
+        );
     }
 
     #[test]
     fn rejects_lists_that_name_crates_that_do_not_exist() {
         let problems = check_lint_inheritance(&all_members(), &["bayan-gone"]).unwrap_err();
         assert!(problems.contains("`bayan-gone` is listed"), "{problems}");
+        // A parser crate that is not a member, too.
+        let without_xml: Vec<Member> = all_members()
+            .into_iter()
+            .filter(|member| member.name != "bayan-xml")
+            .collect();
+        let problems = check_lint_inheritance(&without_xml, &NATIVE_ONLY).unwrap_err();
+        assert!(problems.contains("`bayan-xml` is listed"), "{problems}");
     }
 
     #[test]
@@ -1088,6 +1165,69 @@ unwrap_used = "warn"
                 problems.contains(expected),
                 "expected {expected:?} in {problems}"
             );
+        }
+    }
+
+    #[test]
+    fn accepts_parser_copies_that_add_only_the_parser_lints() {
+        let line = check_parser_copies(ROOT, &all_members()).unwrap();
+        assert!(
+            line.contains("bayan-opc and bayan-xml")
+                && line
+                    .contains("`indexing_slicing = \"deny\"` and `string_slice = \"deny\"` added"),
+            "{line}"
+        );
+        // The binding crates' copies are not parser copies, and the crates that inherit have none to compare.
+        assert!(check_binding_copies(ROOT, &all_members()).is_ok());
+    }
+
+    /// Required by the orchestrator's decision on CORE-L7: a copy that differs from the workspace tables by anything but the two lines, or lacks one of them, fails.
+    #[test]
+    fn detects_drift_in_a_parser_copy() {
+        let drifted = [
+            (
+                PARSER.replace("indexing_slicing = \"deny\"\n", ""),
+                "`clippy.indexing_slicing` is missing",
+            ),
+            (
+                PARSER.replace("string_slice = \"deny\"\n", ""),
+                "`clippy.string_slice` is missing",
+            ),
+            (
+                PARSER.replace("indexing_slicing = \"deny\"", "indexing_slicing = \"warn\""),
+                "`clippy.indexing_slicing` is \"warn\" instead of \"deny\"",
+            ),
+            (
+                PARSER.replace("string_slice = \"deny\"", "string_slice = \"allow\""),
+                "`clippy.string_slice` is \"allow\" instead of \"deny\"",
+            ),
+            (
+                PARSER.replace("unwrap_used = \"warn\"\n", ""),
+                "`clippy.unwrap_used` is missing",
+            ),
+            (
+                PARSER.replace("unsafe_code = \"forbid\"", "unsafe_code = \"deny\""),
+                "`rust.unsafe_code` is \"deny\" instead of \"forbid\"",
+            ),
+            (
+                format!("{PARSER}todo = \"warn\"\n"),
+                "`clippy.todo` is not in the workspace tables",
+            ),
+            (
+                "[package]\nname = \"bayan-opc\"\n\n[lints]\nworkspace = true\n".to_owned(),
+                "`clippy.indexing_slicing` is missing",
+            ),
+        ];
+        for (text, expected) in drifted {
+            let members = vec![member("bayan-opc", &text)];
+            match check_parser_copies(ROOT, &members) {
+                Ok(line) => panic!("{text:?} passed: {line}"),
+                Err(problems) => assert!(
+                    problems.contains(expected)
+                        && problems.contains("adding only `indexing_slicing = \"deny\"` and `string_slice = \"deny\"` to [lints.clippy]"),
+                    "expected {expected:?} in {problems}"
+                ),
+            }
         }
     }
 
@@ -1162,6 +1302,23 @@ unwrap_used = "warn"
         ];
         // A failure shows which lint drifted, not just "assertion failed".
         check_binding_copies(root, &members).unwrap_or_else(|problem| panic!("{problem}"));
+    }
+
+    #[test]
+    fn the_real_parser_manifests_match_the_real_workspace_tables() {
+        let root = include_str!("../../Cargo.toml");
+        let members = vec![
+            member(
+                "bayan-opc",
+                include_str!("../../crates/bayan-opc/Cargo.toml"),
+            ),
+            member(
+                "bayan-xml",
+                include_str!("../../crates/bayan-xml/Cargo.toml"),
+            ),
+        ];
+        // A failure shows which lint drifted, not just "assertion failed".
+        check_parser_copies(root, &members).unwrap_or_else(|problem| panic!("{problem}"));
     }
 
     /// A folder tree for one test, removed again when the test ends.

@@ -183,7 +183,10 @@ fn declaration(text: &str, encoding: Encoding) -> Result<Option<Declaration>, Er
         while bytes.get(position).is_some_and(u8::is_ascii_alphabetic) {
             position += 1;
         }
-        let name = &text[name_start..position];
+        // The name holds only ASCII letters, so both its ends are boundaries of characters and `get` finds it; the error only keeps this from ever panicking.
+        let name = text
+            .get(name_start..position)
+            .ok_or_else(|| malformed(name_start))?;
         while bytes.get(position).copied().is_some_and(is_space) {
             position += 1;
         }
@@ -214,7 +217,10 @@ fn declaration(text: &str, encoding: Encoding) -> Result<Option<Declaration>, Er
             Some(_) => return Err(malformed(position)),
             None => return Err(end(text.len())),
         }
-        let value = &text[value_start..position];
+        // ASCII too, so `get` finds it.
+        let value = text
+            .get(value_start..position)
+            .ok_or_else(|| malformed(value_start))?;
         last = Some(match (last, name) {
             (None, "version") => {
                 if value != "1.0" {

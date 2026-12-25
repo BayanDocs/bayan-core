@@ -477,6 +477,7 @@ mod tests {
             &["unused_must_use".to_owned()],
             "2024".to_owned(),
             std::collections::BTreeMap::new(),
+            std::collections::BTreeMap::new(),
         )
         .unwrap()
     }

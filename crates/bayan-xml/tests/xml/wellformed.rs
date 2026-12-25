@@ -38,7 +38,10 @@ fn reports_the_span_of_every_event() {
             Event::ProcessingInstruction(pi) => pi.span(),
         });
     }
-    let pieces: Vec<&str> = spans.iter().map(|span| &text[span.clone()]).collect();
+    let pieces: Vec<&str> = spans
+        .iter()
+        .map(|span| text.get(span.clone()).unwrap())
+        .collect();
     assert_eq!(
         pieces,
         [

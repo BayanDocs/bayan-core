@@ -1516,7 +1516,7 @@ fn refuses_names_and_identifiers_longer_than_their_limits() {
     );
     let rels = format!(
         "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"{}\" Type=\"t\" Target=\"word/document.xml\"/></Relationships>",
-        &long[..3 * 2_600_000]
+        long.get(..3 * 2_600_000).unwrap()
     );
     let mut items = package_items();
     items.push(Item::stored("_rels/.rels", &wide(&rels)));
