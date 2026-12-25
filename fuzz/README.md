@@ -1,6 +1,6 @@
 # Fuzz targets
 
-Every parser of untrusted input gets a fuzz target that feeds it random and mutated input to find crashes and hangs (ADR-0006 §5, ADR-0025 §4). Today the targets cover bayan-opc's package layer (ZIP, part names, content types, relationships, core properties, compound files), bayan-xml, the Fidelity Lab's PDF extractor, hint reader and document scanner, the engine's protocol messages, tile requests, configuration and recordings, and CRDT updates from other people; a work package that adds a parser, of fonts or images for example, adds its target. The targets live here, and CI runs them on every pull request that can affect them and every night (see [In CI](#in-ci)).
+Every parser of untrusted input gets a fuzz target that feeds it random and mutated input to find crashes and hangs (ADR-0006 §5, ADR-0025 §4). Today the targets cover bayan-opc's package layer (ZIP, part names, content types, relationships, core properties, compound files), bayan-xml, the Fidelity Lab's PDF extractor, hint reader and document scanner, the engine's protocol messages, tile requests, configuration and recordings, and CRDT updates from other people; a work package that adds a parser, of fonts or images for example, adds its target. The targets live here, and CI runs every target that is not parked on every pull request that can affect it and every night (see [In CI](#in-ci) and [Parked targets](#parked-targets)).
 
 ## Targets
 
