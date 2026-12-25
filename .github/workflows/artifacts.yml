@@ -72,7 +72,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     permissions:
-      contents: read
+      contents: read # check out the repository
     # The ID that the artifact service gave each target's tile digest, by which `Same tile everywhere` downloads it, never by its name
     # (FU-36). The runs of a matrix job share one set of outputs, which GitHub combines, so each target has an output of its own that takes a
     # value only in that target's run: matrix.target is fixed for each run, and an output whose expression gives an empty value is not set.
@@ -173,7 +173,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
-      contents: read
+      contents: read # check out the repository
     # The ID that the artifact service gave the uploaded package, by which the Node.js driver jobs download it, never by its name (FU-36).
     outputs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
@@ -253,7 +253,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     permissions:
-      contents: read
+      contents: read # check out the repository
     # The ID of each system's tile digest, by which `Same tile everywhere` downloads it (FU-36), one output per system as in the C SDK job;
     # an output's name cannot hold the dot of ubuntu-24.04.
     outputs:
@@ -481,7 +481,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
-      contents: read
+      contents: read # check out the repository
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
