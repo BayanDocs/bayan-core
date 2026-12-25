@@ -4,7 +4,7 @@
 Usage, from anywhere in the repository, after `cargo +nightly-2026-12-23 fuzz build --target x86_64-unknown-linux-gnu`:
 
   python3 -I fuzz/ci.py seeds SEEDS
-      Writes the seeds of every target into SEEDS/<target>/, from public files only: the five python-docx documents that bayan-opc's tests keep, the metadata parts and the XML parts inside them, bayan-xml's two sample parts, for the PDF extractor the two PDFs of bayan-lab-layout's tests and three small PDFs written here, for the hint reader the documents, their main document parts and three small main document parts written here, for the scanner and the safety check the documents and their parts with five packages and three main document parts written here, for the engine's targets sessions of protocol messages, tile requests and configurations written here and the recordings that bayan-engine's tests commit, and for crdt_import nothing, because its own mutator starts from blobs that real editing makes (fuzz/src/crdt.rs). Never add documents of the private corpus: CI saves the corpora that grow from the seeds in the Actions cache, which the workflows of pull requests can read.
+      Writes the seeds of every target into SEEDS/<target>/, from public files only: the five python-docx documents that bayan-opc's tests keep, the metadata parts and the XML parts inside them, bayan-xml's two sample parts, for the PDF extractor the two PDFs of bayan-lab-layout's tests and three small PDFs written here, for the hint reader the documents, their main document parts and three small main document parts written here, for the scanner and the safety check the documents and their parts with six packages and three main document parts written here, for the engine's targets sessions of protocol messages, tile requests and configurations written here and the recordings that bayan-engine's tests commit, and for crdt_import nothing, because its own mutator starts from blobs that real editing makes (fuzz/src/crdt.rs). Never add documents of the private corpus: CI saves the corpora that grow from the seeds in the Actions cache, which the workflows of pull requests can read.
   python3 -I fuzz/ci.py run --seconds N --seeds SEEDS [--work WORK] [--jobs J] (--all | TARGET ...)
       Runs each target for N seconds times its share (TARGETS below), J at a time (default 4), from its seeds and its corpus in WORK/corpus/<target>/, where it adds what it finds. --all leaves out a parked target (TARGETS) and lists it as parked; a target named on the command line runs, parked or not. WORK is this folder unless given, so that the corpora and artifacts are where cargo-fuzz keeps them. Inputs that crash, time out, run out of memory or leak go to WORK/artifacts/<target>/, each target's output to WORK/logs/<target>.log. Exits with 1 if any target failed.
   python3 -I fuzz/ci.py minimize [--work WORK] [--jobs J] (--all | TARGET ...)
@@ -283,13 +283,13 @@ def synthetic_vetting_parts() -> List[bytes]:
 
 
 def container_variants() -> List[bytes]:
-    """Whole packages for the safety check's container rules (LAB-002), written field by field from the smallest of the documents with valid checksums, so that mutation starts from structures that bayan-opc accepts and the check refuses: bytes in front of the first entry (beginning with PK, so that lab_scan takes the input as a package), bytes between the first entry and the second, a fake local header whose name runs over hidden bytes up to the first entry's data, data descriptors with their signature, and comments."""
+    """Whole packages for the safety check's container rules (LAB-002), written field by field from the smallest of the documents with valid checksums, so that mutation starts from structures that bayan-opc accepts and the check refuses: bytes in front of the first entry (beginning with PK, so that lab_scan takes the input as a package), bytes between the first entry and the second, a fake local header whose name runs over hidden bytes up to the first entry's data, data descriptors with their signature, and comments; and one that the check accepts, with ZIP64 information in every header, so that mutation reaches the rule for ZIP extra fields with it (the documents bring Office's padding and extra fields of other kinds)."""
     document = min(sorted(DOCUMENTS.glob("*.docx")), key=lambda path: path.stat().st_size)
     # A test file of this repository, not hostile input.
     with zipfile.ZipFile(document) as archive:
         members = [(info.filename.encode(), archive.read(info)) for info in archive.infolist() if not info.filename.endswith("/")]
 
-    def package(prefix: bytes = b"", between: bytes = b"", descriptors: bool = False, entry_comment: bytes = b"", comment: bytes = b"") -> bytes:
+    def package(prefix: bytes = b"", between: bytes = b"", descriptors: bool = False, entry_comment: bytes = b"", comment: bytes = b"", zip64: bool = False) -> bytes:
         out = bytearray(prefix)
         central = bytearray()
         for index, (name, data) in enumerate(members):
@@ -298,13 +298,17 @@ def container_variants() -> List[bytes]:
             crc = zlib.crc32(data)
             flags = 0x0008 if descriptors else 0
             offset = len(out)
-            out += struct.pack("<IHHHHHIIIHH", 0x04034B50, 20, flags, 8, 0, 0x21, crc, len(stored), len(data), len(name), 0) + name + stored
+            # With zip64, the local header's sizes and the central directory header's offset hold the marker, and their ZIP64 information the values (APPNOTE 4.5.3).
+            local_sizes = (0xFFFFFFFF, 0xFFFFFFFF) if zip64 else (len(stored), len(data))
+            local_extra = struct.pack("<HHQQ", 1, 16, len(data), len(stored)) if zip64 else b""
+            out += struct.pack("<IHHHHHIIIHH", 0x04034B50, 20, flags, 8, 0, 0x21, crc, *local_sizes, len(name), len(local_extra)) + name + local_extra + stored
             if descriptors:
                 out += struct.pack("<IIII", 0x08074B50, crc, len(stored), len(data))
             if index == 0:
                 out += between
             note = entry_comment if index == 0 else b""
-            central += struct.pack("<IHHHHHHIIIHHHHHII", 0x02014B50, 20, 20, flags, 8, 0, 0x21, crc, len(stored), len(data), len(name), 0, len(note), 0, 0, 0, offset) + name + note
+            central_extra = struct.pack("<HHQ", 1, 8, offset) if zip64 else b""
+            central += struct.pack("<IHHHHHHIIIHHHHHII", 0x02014B50, 20, 20, flags, 8, 0, 0x21, crc, len(stored), len(data), len(name), len(central_extra), len(note), 0, 0, 0, 0xFFFFFFFF if zip64 else offset) + name + central_extra + note
         directory = len(out)
         out += central
         out += struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, len(members), len(members), len(central), directory, len(comment)) + comment
@@ -319,6 +323,7 @@ def container_variants() -> List[bytes]:
         package(prefix=fake + hidden),
         package(descriptors=True),
         package(entry_comment=b"an entry comment", comment=b"an archive comment"),
+        package(zip64=True),
     ]
 
 
