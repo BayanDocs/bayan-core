@@ -6,13 +6,16 @@
 //! - `miri` runs bayan-ffi's unit tests under Miri, which detects undefined behaviour in its pointer handling (ADR-0006 §2).
 //!
 //! Each artifact carries the licence texts its binaries need: BayanDocs' own, the third-party crates' notices (`notices.rs`) and the Rust standard library's. CI adds SHA-256 checksums and uploads the artifacts.
+//!
+//! No artifact may carry the absolute paths of the machine that built it (PATH-REMAP): `sdk` and `wasm-package` build the engine's library with rustc's `--remap-path-prefix` for the build machine's folders, and fail if a file they package still holds the path of one of them (`machine_paths.rs`).
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+use crate::machine_paths::{self, Folder};
 use crate::process::{self, cargo};
 use crate::wasm_imports::{self, Allowed, Kind};
-use crate::{json, notices};
+use crate::{flags, json, notices};
 
 /// The WebAssembly target of the web shell's engine (ADR-0014).
 const WASM_TARGET: &str = "wasm32-unknown-unknown";
@@ -193,10 +196,9 @@ impl Family {
                 ("libbayan_ffi.dylib", "lib/libbayan_ffi.dylib", true),
                 ("libbayan_ffi.a", "lib/static/libbayan_ffi.a", true),
             ],
-            // The import library keeps the name Rust gives it, so it cannot be mistaken for the static library, which has its own folder.
+            // The import library keeps the name Rust gives it, so it cannot be mistaken for the static library, which has its own folder. The DLL's debug symbols (`bayan_ffi.pdb`) stay out: the MSVC linker writes the paths of every file it reads into them, the build machine's folders among them, which no remapping reaches (PATH-REMAP; `machine_paths.rs`).
             Self::Windows => &[
                 ("bayan_ffi.dll", "bin/bayan_ffi.dll", true),
-                ("bayan_ffi.pdb", "bin/bayan_ffi.pdb", false),
                 ("bayan_ffi.dll.lib", "lib/bayan_ffi.dll.lib", true),
                 ("bayan_ffi.lib", "lib/static/bayan_ffi.lib", true),
             ],
@@ -212,7 +214,7 @@ impl Family {
                 "`lib/libbayan_ffi.dylib`: the engine as a dynamic library, with the install name `@rpath/libbayan_ffi.dylib`."
             }
             Self::Windows => {
-                "`bin/bayan_ffi.dll` and its import library `lib/bayan_ffi.dll.lib`: the engine as a DLL (`bin/bayan_ffi.pdb` holds its debug symbols)."
+                "`bin/bayan_ffi.dll` and its import library `lib/bayan_ffi.dll.lib`: the engine as a DLL."
             }
         }
     }
@@ -247,10 +249,13 @@ fn build_sdk(args: &[&str]) -> Result<(), String> {
         "cargo xtask sdk: the C SDK for {target} in {}",
         out.display()
     );
+    let folders = machine_paths::discover(&root, &build_directory(&metadata)?);
+    let rustflags = remapping_rustflags(&root, &folders)?;
 
     // The static library, and the system libraries that a program linking it needs, which rustc names on request.
     let mut command = cargo(&root);
     command.args(library_build_args("bayan-ffi", &target, "staticlib"));
+    command.env("CARGO_ENCODED_RUSTFLAGS", &rustflags);
     // Plain text, because the note is read from Cargo's output, which CI colours (CARGO_TERM_COLOR=always).
     command.args(["--color", "never", "--", "--print", "native-static-libs"]);
     // Cargo replays the note from its cache when the library is already built.
@@ -264,6 +269,7 @@ fn build_sdk(args: &[&str]) -> Result<(), String> {
     // The dynamic library.
     let mut command = cargo(&root);
     command.args(library_build_args("bayan-ffi", &target, "cdylib"));
+    command.env("CARGO_ENCODED_RUSTFLAGS", &rustflags);
     if !family.dynamic_link_args().is_empty() {
         command.arg("--").args(family.dynamic_link_args());
     }
@@ -308,6 +314,8 @@ fn build_sdk(args: &[&str]) -> Result<(), String> {
         &out.join("README.md"),
         &sdk_readme(&version, &target, family, &native_libs),
     )?;
+    let line = machine_paths::check_artifact("the C SDK", &out, &folders)?;
+    println!("cargo xtask sdk: {line}");
     println!("cargo xtask sdk: done");
     Ok(())
 }
@@ -328,6 +336,31 @@ fn library_build_args(package: &str, target: &str, crate_type: &str) -> Vec<Stri
     ]
     .map(str::to_owned)
     .to_vec()
+}
+
+/// The value of `CARGO_ENCODED_RUSTFLAGS` for the builds of the engine's library: the compiler flags that Cargo would take from the environment, followed by rustc's `--remap-path-prefix` for each of `folders`, so that no source path in the library names a folder of the build machine (`machine_paths.rs`). Only these builds get it: every other command of xtask keeps the flags it had.
+fn remapping_rustflags(root: &Path, folders: &[Folder]) -> Result<String, String> {
+    println!(
+        "    rustc replaces the build machine's folders in every crate of the engine's library:"
+    );
+    for folder in folders {
+        println!(
+            "      {} ({}): {}",
+            folder.path.display(),
+            folder.kind.description(),
+            folder.kind.neutral()
+        );
+    }
+    let env: Vec<(String, String)> = std::env::vars_os()
+        .map(|(name, value)| {
+            (
+                name.to_string_lossy().into_owned(),
+                value.to_string_lossy().into_owned(),
+            )
+        })
+        .collect();
+    let remap = machine_paths::remap_flags(folders)?;
+    machine_paths::rustflags(&env, &flags::read_configs(root)?, &remap)
 }
 
 /// Reads the note `native-static-libs: …` that rustc prints for a static library.
@@ -403,8 +436,11 @@ fn build_wasm_package(args: &[&str]) -> Result<(), String> {
         ));
     }
 
+    let folders = machine_paths::discover(&root, &build_directory(&metadata)?);
+    let rustflags = remapping_rustflags(&root, &folders)?;
     let mut command = cargo(&root);
     command.args(library_build_args("bayan-wasm", WASM_TARGET, "cdylib"));
+    command.env("CARGO_ENCODED_RUSTFLAGS", &rustflags);
     process::run(&mut command)?;
 
     fresh_folder(&out, &target_dir)?;
@@ -451,6 +487,8 @@ fn build_wasm_package(args: &[&str]) -> Result<(), String> {
         "the BayanDocs engine WebAssembly package",
     )?;
     write(&out.join("README.md"), &wasm_readme(&version))?;
+    let line = machine_paths::check_artifact("the WebAssembly package", &out, &folders)?;
+    println!("cargo xtask wasm-package: {line}");
     println!("cargo xtask wasm-package: done");
     Ok(())
 }
@@ -711,6 +749,17 @@ fn target_directory(metadata: &json::Value) -> Result<PathBuf, String> {
         .and_then(json::Value::as_str)
         .map(PathBuf::from)
         .ok_or_else(|| "`cargo metadata` did not name the target directory".to_owned())
+}
+
+/// Cargo's build folder (`build-dir`), where build scripts write the code they generate; Cargo names it `build_directory`, which is the target folder unless configured otherwise.
+fn build_directory(metadata: &json::Value) -> Result<PathBuf, String> {
+    match metadata
+        .get("build_directory")
+        .and_then(json::Value::as_str)
+    {
+        Some(folder) => Ok(PathBuf::from(folder)),
+        None => target_directory(metadata),
+    }
 }
 
 /// The engine's version: the version of the workspace's bayan-engine package.
