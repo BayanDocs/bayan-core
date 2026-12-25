@@ -13,6 +13,9 @@ pub mod loro_panics;
 #[path = "../../crates/bayan-engine/tests/engine/support/schema_validator.rs"]
 mod schema_validator;
 
+/// A deliberate warning for CORE-015's test run of AC-11, never to be merged: Clippy, with warnings as errors, must refuse this function, which nothing uses.
+fn deliberately_unused() {}
+
 /// This workspace's lockfile, from which [`loro_panics::loro_packages`] reads Loro's packages.
 pub const LOCKFILE: &str = include_str!("../Cargo.lock");
 
