@@ -46,7 +46,7 @@ env:
   CARGO_TERM_COLOR: always
   # Incremental compilation helps only when one machine rebuilds again and again, which these jobs never do.
   CARGO_INCREMENTAL: 0
-  # Node.js for the Node.js driver: the Active LTS security release of 2026-12-07, also the version of bayan-web's .nvmrc and the BayanDocs cloud environment. The
+  # Node.js for the Node.js driver: the Maintenance LTS security release of 2026-12-07, also the version of bayan-web's .nvmrc and the BayanDocs cloud environment. The
   # checksums in the Node.js step come from nodejs.org's SHASUMS256.txt for this version, whose signature by a key of the Node.js release
   # team (nodejs/release-keys) was checked on 2026-12-24; npmmirror's copy agrees. Change them only in the monthly dependency session.
   # Must equal NODE_VERSION in xtask/src/verify.rs, the Node.js that runs the gate's tests in WebAssembly (a test checks this).
