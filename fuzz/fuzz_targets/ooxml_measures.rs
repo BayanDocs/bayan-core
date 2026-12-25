@@ -246,6 +246,13 @@ fn check_exact(
 }
 
 fuzz_target!(|data: &[u8]| {
+    // A deliberate panic on a made-up input for CORE-015's test run of AC-5, never to be merged: it shows that a crash fails the fuzzing job, which names only the target and the kind of failure and publishes neither the input nor the log. The message quotes the start of the input, as a property check's message can.
+    assert_ne!(
+        data.first(),
+        Some(&b'#'),
+        "deliberate panic for CORE-015's test run, on an input that starts with {:?}",
+        &data[..data.len().min(16)]
+    );
     let Ok(text) = std::str::from_utf8(data) else {
         return;
     };
