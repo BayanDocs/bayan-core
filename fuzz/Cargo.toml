@@ -20,6 +20,8 @@ doc = false
 # The fuzzing engine: LLVM's libFuzzer, which the crate compiles from C++ with its build script, and the `fuzz_target!` macro. Published 2026-06-04; (MIT OR Apache-2.0) AND NCSA, accepted for fuzzing dependencies only (ADR-0017, amendment of 2026-10-08).
 libfuzzer-sys = "=0.4.13"
 bayan-opc = { path = "../crates/bayan-opc" }
+# bayan-units' readers of OOXML measurements, for `ooxml_measures` (CORE-015); bayan-lab-layout already brings it, so no package is added.
+bayan-units = { path = "../crates/bayan-units" }
 bayan-xml = { path = "../crates/bayan-xml" }
 bayan-lab-layout = { path = "../lab/bayan-lab-layout" }
 bayan-lab-compare = { path = "../lab/bayan-lab-compare" }
@@ -120,6 +122,28 @@ bench = false
 [[bin]]
 name = "lab_scan"
 path = "fuzz_targets/lab_scan.rs"
+test = false
+doc = false
+bench = false
+
+# bayan-units' readers of OOXML measurements, and the Fidelity Lab's reader of the layout JSON and its comparison of two layouts (CORE-015).
+[[bin]]
+name = "ooxml_measures"
+path = "fuzz_targets/ooxml_measures.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "layout_json"
+path = "fuzz_targets/layout_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "layout_compare"
+path = "fuzz_targets/layout_compare.rs"
 test = false
 doc = false
 bench = false

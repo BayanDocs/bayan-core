@@ -105,6 +105,7 @@ dependencies = [
  "bayan-lab-compare",
  "bayan-lab-layout",
  "bayan-opc",
+ "bayan-units",
  "bayan-xml",
  "libfuzzer-sys",
  "serde",

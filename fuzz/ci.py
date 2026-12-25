@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import copy
 import dataclasses
 import hashlib
 import json
@@ -31,7 +32,7 @@ import tomllib
 import zipfile
 import zlib
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 FUZZ = Path(__file__).resolve().parent
 REPOSITORY = FUZZ.parent
@@ -40,6 +41,8 @@ XML_SAMPLES = REPOSITORY / "crates" / "bayan-xml" / "tests" / "fixtures"
 PDFS = REPOSITORY / "lab" / "bayan-lab-layout" / "tests" / "fixtures"
 # The recordings that bayan-engine's tests commit and keep current (the test the_committed_recordings_are_current); engine_messages also replays session.json from its blob 3.
 RECORDINGS = REPOSITORY / "crates" / "bayan-engine" / "tests" / "fixtures" / "recordings"
+# The sample layout JSON files of LAB-003, one of each producer, which bayan-lab-layout's tests read too (the gate's DATA_FILES).
+LAYOUT_SAMPLES = REPOSITORY / "lab" / "schema" / "samples"
 BINARIES = FUZZ / "target" / "x86_64-unknown-linux-gnu" / "release"
 
 # The memory a target may take, AddressSanitizer's share included, before libFuzzer reports it out of memory: libFuzzer's default, which CORE-005 and CORE-006 used too. For the default-limits targets it was checked against the bound that bayan-opc documents (about 256 MiB to open a package and read its core properties): under AddressSanitizer, opening the worst packages of that bound's derivation takes 2 to 5 times the memory it takes natively, and package_default_limits, which opens a package and then its written copy, peaked at 1,211 MiB on the worst of them (measured again for CORE-011). 2,048 MiB leaves room for that, libFuzzer's corpus and AddressSanitizer's quarantine of freed memory, while an input that needs about three times the bound to be opened once, or one and a half times for each of the target's two openings, exceeds it. README.md gives the measurements.
@@ -112,10 +115,15 @@ TARGETS: Dict[str, Target] = {
     "package_default_limits": Target("zip.dict", 1 << 20, 60, 2, "documents", long_inputs=True),
     "xml_reader": Target("ooxml.dict", XML_SEED_LIMIT, 10, 1, "xml_parts"),
     "markup_compatibility": Target("ooxml.dict", XML_SEED_LIMIT, 10, 1, "configured_xml_parts"),
+    # bayan-units' readers of OOXML measurements (CORE-015): integers and universal measures as attribute values hold them, and the near misses that the readers refuse.
+    "ooxml_measures": Target("measures.dict", 64 << 10, 10, 1, "measures"),
     "pdf_extract": Target("pdf.dict", 64 << 10, 10, 1, "pdfs"),
     "docx_hints": Target("ooxml.dict", 64 << 10, 10, 1, "hint_documents"),
     # The Fidelity Lab's scanner (CORE-011): whole packages, and parts that the target puts into a package of its own (SCAN_PARTS).
     "lab_scan": Target("ooxml.dict", 64 << 10, 10, 1, "scan_inputs"),
+    # The Fidelity Lab's reader of the layout JSON and its comparison of two layouts (CORE-015): layouts of every producer, kept and broken, and pairs of layouts with a NUL byte between them. Their comparison's limits are lowered as docx_hints' (fuzz_targets/layout_compare.rs), so an input takes at most a fraction of a second.
+    "layout_json": Target("layout.dict", 64 << 10, 10, 1, "layouts"),
+    "layout_compare": Target("layout.dict", 64 << 10, 10, 1, "layout_pairs"),
     # The engine boundary (CORE-010). Their harness renders at most 2^22 pixels per input, replays and its own tiles included (fuzz/src/engine.rs), so that the tiles the engine's limits allow do not reach the timeout.
     "engine_messages": Target("engine.dict", 64 << 10, 10, 1, "engine_sessions"),
     "engine_tile": Target("engine.dict", 64 << 10, 10, 1, "tile_requests"),
@@ -512,6 +520,278 @@ def configurations() -> List[bytes]:
     ]
 
 
+# The bounds of an i64, which the measurement readers of bayan-units return.
+I64_MAX = 2**63 - 1
+I64_MIN = -(2**63)
+
+# How many units of its result one unit of each integer reader's text is (fuzz_targets/ooxml_measures.rs): the BLU of a twip, an EMU, a half-point and an eighth of a point, and the thousandths of a percent in a fiftieth of a percent.
+MEASURE_SCALES = (1_270, 2, 12_700, 3_175, 20)
+
+# The units of a universal measure (ST_UniversalMeasure), with their size in BLU.
+UNIVERSAL_UNITS = {"mm": 72_000, "cm": 720_000, "in": 1_828_800, "pt": 25_400, "pc": 304_800, "pi": 304_800}
+
+
+def measure_texts() -> List[bytes]:
+    """Texts for ooxml_measures: integers with signs, leading zeros and the white space that XML allows around them; the bounds of an i64 and one beyond them, also of 128 bits; for each integer reader the largest and smallest values whose scaled value fits and one beyond; every unit of a universal measure, negative values, many decimals and halves to round; for each unit the largest whole measure that fits and the next; and the near misses that the readers refuse."""
+    texts = ["720", "+720", "-720", "000720", "+000720", "-0", "+0", "0", " 720", "720 ", "\t720\n", "\r\n 720 \t", "1", "5000", "100000", "-21600000"]
+    texts += [str(value) for value in (I64_MAX, I64_MIN, I64_MAX + 1, I64_MIN - 1, 2**127 - 1, 2**127, -(2**127), -(2**127) - 1)]
+    for scale in MEASURE_SCALES:
+        largest, smallest = I64_MAX // scale, -(-I64_MIN // scale)
+        texts += [str(largest), str(largest + 1), str(smallest), str(smallest - 1)]
+    for unit, size in UNIVERSAL_UNITS.items():
+        largest = (I64_MAX - 1) // size
+        texts += [f"1{unit}", f"-2.5{unit}", f"0.5{unit}", f"1.5{unit}", f"{largest}{unit}", f"{largest + 1}{unit}", f"-{largest}.999{unit}"]
+    texts += ["0.0001mm", "12.345678901234567890123456789012345in", "1.50000000000000000000000000000000000000000pt", "0000000000000000000000000000000000000001.25cm", "-0.0pt", "72.000001pt"]
+    texts += ["1e3", "0x10", ".5in", "5.in", "1 pt", "+1pt", "", "1PT", "1.5.5pt", "--1pt", "-pt", "pt", " 1pt", "1pt ", "+", "-", "7 20", "1_000", "1,000", "\uff11\uff12", "\u0663\u0662", "720\u00a0", "\u2003720"]
+    return [text.encode() for text in texts]
+
+
+# A layout JSON as json.loads reads it, or as the functions below write it.
+LayoutJson = Dict[str, Any]
+
+
+def compact(value: object) -> bytes:
+    """A value as compact JSON, in UTF-8."""
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def points(millis: int) -> float:
+    """A length of `millis` thousandths of a point as the layout JSON writes it: a number of points with at most three decimals (Python writes the shortest decimal that reads back as the same double)."""
+    return millis / 1000
+
+
+def blu(millis: int) -> int:
+    """The BLU of a length of `millis` thousandths of a point, a multiple of 5 so that it is a whole number (a thousandth of a point is 25.4 BLU)."""
+    assert millis % 5 == 0
+    return millis * 127 // 5
+
+
+# Hebrew and Arabic, whose lines are right to left.
+RIGHT_TO_LEFT = re.compile("[\u0590-\u08ff]")
+
+
+def line_glyphs(text: str, baseline: int, font: int) -> List[Dict[str, object]]:
+    """A glyph of 11 points for each character of `text`, in display order from left to right, 6 points apart from x = 72: in a right-to-left line the first glyph shows the last character."""
+    count = len(text)
+    reverse = bool(RIGHT_TO_LEFT.search(text))
+    return [
+        {"offset": count - 1 - position if reverse else position, "length": 1, "x": points(72_000 + 6_000 * position), "y": points(baseline), "advance": points(6_000), "font": font, "size": points(11_000)}
+        for position in range(count)
+    ]
+
+
+def engine_layout(pages: Sequence[Sequence[str]]) -> LayoutJson:
+    """The layout JSON that BayanDocs' engine would write for pages of these lines (lab/schema/layout-json.md): offsets in the document that count each line and a line feed after it, a baseline every 14.4 points from 86.4, and a glyph for each character, in Carlito or, in a right-to-left line, Noto Sans Hebrew."""
+    offset = 0
+    out = []
+    for lines in pages:
+        page: LayoutJson = {"width": 612.0, "height": 792.0, "start": offset}
+        page_lines = []
+        for index, text in enumerate(lines):
+            baseline = 86_400 + 14_400 * index
+            reverse = bool(RIGHT_TO_LEFT.search(text))
+            page_lines.append({"start": offset, "end": offset + len(text), "text": text, "direction": "rtl" if reverse else "ltr", "baseline": points(baseline), "glyphs": line_glyphs(text, baseline, 1 if reverse else 0)})
+            offset += len(text) + 1
+        page["lines"] = page_lines
+        out.append(page)
+    fonts = [{"name": "Carlito", "family": "Carlito"}, {"name": "NotoSansHebrew-Regular", "family": "Noto Sans Hebrew"}]
+    return {"schema": "urn:bayandocs:lab:layout:v1", "source": "engine", "producer": "fuzz/ci.py seeds", "text_offsets": "document", "line_coverage": "all", "page_count": len(out), "fonts": fonts, "pages": out}
+
+
+def pdf_layout(pages: Sequence[Sequence[str]]) -> LayoutJson:
+    """The layout JSON that the PDF extractor would write for pages of these lines: the same offsets, which in its own text stream (text_offsets `lines`) count each line and a line feed after it too, and on every page a rule and its count of skipped glyphs."""
+    layout = engine_layout(pages)
+    layout.update(source="pdf", producer="bayan-lab pdf-extract 1", text_offsets="lines")
+    for page in layout["pages"]:
+        page["elements"] = [{"kind": "rule", "x0": 72.0, "y0": 700.0, "x1": 540.0, "y1": 700.5}]
+        page["skipped_glyphs"] = 0
+    return layout
+
+
+def every_field(layout: LayoutJson) -> LayoutJson:
+    """`layout` (of engine_layout) with every field that the engine can give: the BLU of every length, glyph identifiers, an element of each kind and a count of skipped glyphs."""
+    layout = copy.deepcopy(layout)
+    for page in layout["pages"]:
+        page.update(width_blu=blu(612_000), height_blu=blu(792_000), skipped_glyphs=0)
+        page["elements"] = [
+            {"kind": kind, "x0": points(x0), "y0": points(y0), "x1": points(x1), "y1": points(y1), "x0_blu": blu(x0), "y0_blu": blu(y0), "x1_blu": blu(x1), "y1_blu": blu(y1)}
+            for kind, x0, y0, x1, y1 in (("image", 72_000, 400_000, 272_000, 550_000), ("rule", 72_000, 700_000, 540_000, 700_500), ("cell", 300_000, 400_000, 540_000, 420_000))
+        ]
+        for line in page["lines"]:
+            line["baseline_blu"] = blu(round(line["baseline"] * 1000))
+            for glyph in line["glyphs"]:
+                glyph.update(gid=36 + glyph["offset"], x_blu=blu(round(glyph["x"] * 1000)), y_blu=blu(round(glyph["y"] * 1000)), advance_blu=blu(6_000), size_blu=blu(11_000))
+    return layout
+
+
+def clustered(layout: LayoutJson) -> LayoutJson:
+    """`layout` with a last line on its first page whose glyphs show a ligature (one glyph, three characters), a cluster (two glyphs of a letter and its combining accent, which share their two characters) and a glyph that shows no character."""
+    layout = copy.deepcopy(layout)
+    page = layout["pages"][0]
+    text = "office cafe\u0301"
+    baseline = 86_400 + 14_400 * len(page["lines"])
+    glyphs = line_glyphs(text, baseline, 0)
+    # "ffi" as one glyph, and the "e" and its accent as two glyphs of one cluster.
+    glyphs[1].update(length=3)
+    del glyphs[2:4]
+    glyphs[-2].update(length=2)
+    glyphs[-1].update(offset=glyphs[-2]["offset"], length=2)
+    glyphs.append(dict(glyphs[0], offset=len(text), length=0, x=points(140_000)))
+    end = page["lines"][-1]["end"] + 1 if page["lines"] else page["start"]
+    page["lines"].append({"start": end, "end": end + len(text), "text": text, "direction": "ltr", "baseline": points(baseline), "glyphs": glyphs})
+    # The offsets of the lines after it move by the new line.
+    for later in layout["pages"][1:]:
+        later["start"] += len(text) + 1
+        for line in later["lines"]:
+            line["start"] += len(text) + 1
+            line["end"] += len(text) + 1
+    return layout
+
+
+def without_glyphs(layout: LayoutJson) -> LayoutJson:
+    """`layout` without the glyphs of its lines, which the engine's layouts may leave out."""
+    layout = copy.deepcopy(layout)
+    for page in layout["pages"]:
+        for line in page["lines"]:
+            line.pop("glyphs", None)
+    return layout
+
+
+def word_layout() -> LayoutJson:
+    """The layout JSON that Word's object model would give through the harness of LAB-002: page sizes and the positions where pages and sampled lines start, no glyphs and no fonts."""
+    pages = [{"width": 612.0, "height": 792.0, "start": start, "lines": [{"start": start}, {"start": start + 64}]} for start in (0, 2311)]
+    return {"schema": "urn:bayandocs:lab:layout:v1", "source": "word", "producer": "Word ground-truth harness", "text_offsets": "document", "line_coverage": "sampled", "page_count": 2, "fonts": [], "pages": pages}
+
+
+def shortened(layout: LayoutJson, lines: int, elements: int) -> LayoutJson:
+    """`layout` with at most `lines` lines and `elements` elements on each page, and its offsets counted again where they count its own lines."""
+    layout = copy.deepcopy(layout)
+    stream = 0
+    for page in layout["pages"]:
+        page["lines"] = page["lines"][:lines]
+        if page.get("elements") is not None:
+            page["elements"] = page["elements"][:elements]
+        if layout["text_offsets"] == "lines":
+            if "start" in page:
+                page["start"] = stream
+            for line in page["lines"]:
+                line["start"] = stream
+                line["end"] = stream + len(line["text"])
+                stream = line["end"] + 1
+    return layout
+
+
+# The text of the synthetic layouts of layout_json and layout_compare: two pages, with a right-to-left line.
+LAYOUT_PAGES = (
+    ("Heading of the page", "The quick brown fox jumps over", "the lazy dog, and runs away.", "שלום עולם, שורה מימין לשמאל"),
+    ("Second page, its first line", "and its last line"),
+)
+
+
+def layout_samples() -> List[LayoutJson]:
+    """The sample layout JSON files of lab/schema/samples/, in the order of their names."""
+    return [json.loads(sample.read_bytes()) for sample in sorted(LAYOUT_SAMPLES.glob("*.json"))]
+
+
+def layouts() -> List[bytes]:
+    """Inputs of layout_json: the samples of lab/schema/samples/ as compact JSON, whose committed form can be longer than an input; small layouts of every producer with every kind of field, a ligature, a cluster and a glyph that shows no character, and an empty one; and copies of them that each break one rule of Layout::check or of the JSON (lab/schema/layout-json.md)."""
+    engine = every_field(engine_layout(LAYOUT_PAGES))
+    pdf = clustered(pdf_layout(LAYOUT_PAGES))
+    word = word_layout()
+    empty = dict(engine_layout([]), producer="an empty layout")
+    kept = [compact(sample) for sample in layout_samples()] + [compact(layout) for layout in (engine, pdf, word, empty, engine_layout(LAYOUT_PAGES))]
+
+    def broken(base: LayoutJson, change: Callable[[LayoutJson], object]) -> bytes:
+        layout = copy.deepcopy(base)
+        change(layout)
+        return compact(layout)
+
+    def first(layout: LayoutJson) -> LayoutJson:
+        return layout["pages"][0]["lines"][0]
+
+    def first_glyph(layout: LayoutJson) -> LayoutJson:
+        return first(layout)["glyphs"][0]
+
+    changes: List[Tuple[LayoutJson, Callable[[LayoutJson], object]]] = [
+        (engine, lambda layout: layout.update(producer="")),
+        (engine, lambda layout: layout.update(producer="p" * 257)),
+        (engine, lambda layout: layout.update(producer="a\u0007b")),
+        (engine, lambda layout: layout.update(page_count=layout["page_count"] + 1)),
+        (engine, lambda layout: layout["fonts"][0].update(name="")),
+        (engine, lambda layout: layout["fonts"][1].update(family="f" * 257)),
+        (pdf, lambda layout: layout.update(text_offsets="document")),
+        (pdf, lambda layout: layout["pages"][0].pop("elements")),
+        (pdf, lambda layout: layout["pages"][1].pop("skipped_glyphs")),
+        (pdf, lambda layout: first(layout).pop("direction")),
+        (pdf, lambda layout: first(layout).pop("baseline")),
+        (pdf, lambda layout: first(layout).pop("glyphs")),
+        (word, lambda layout: layout.update(text_offsets="lines")),
+        (engine, lambda layout: layout["pages"][0].update(width=0.0)),
+        (engine, lambda layout: layout["pages"][1].update(height=-1.0)),
+        # 13 BLU more is half a thousandth of a point more, which rounds to the next thousandth.
+        (engine, lambda layout: layout["pages"][0].update(width_blu=layout["pages"][0]["width_blu"] + 13)),
+        (pdf, lambda layout: layout["pages"][1].update(start=layout["pages"][1]["start"] + 1)),
+        (pdf, lambda layout: first(layout).update(start=1)),
+        (pdf, lambda layout: first(layout).update(end=first(layout)["end"] + 1)),
+        (pdf, lambda layout: first(layout).pop("text")),
+        (engine, lambda layout: layout["pages"][1]["lines"][0].update(start=0)),
+        (engine, lambda layout: first(layout).update(start=5, end=0)),
+        (engine, lambda layout: first(layout).pop("baseline")),
+        (engine, lambda layout: first(layout).pop("text")),
+        (engine, lambda layout: first_glyph(layout).update(offset=1000)),
+        (engine, lambda layout: first_glyph(layout).update(font=7)),
+        (engine, lambda layout: first_glyph(layout).update(size=0.0)),
+        (engine, lambda layout: first_glyph(layout).update(x_blu=first_glyph(layout)["x_blu"] + 13)),
+        (engine, lambda layout: first(layout)["glyphs"][1].update(offset=0, length=2)),
+        (engine, lambda layout: layout["pages"][0]["elements"][0].update(x1=-1.0)),
+        (engine, lambda layout: layout["pages"][0]["elements"][1].update(y0_blu=0)),
+        (engine, lambda layout: first(layout).update(text="Heading\u0001of the page")),
+        (engine, lambda layout: first(layout).update(text="Heading\ufffeof the page")),
+        (engine, lambda layout: first(layout).update(text="Heading\ufdd0of the page")),
+        (engine, lambda layout: layout.update(extra=1)),
+        (engine, lambda layout: layout.pop("fonts")),
+        (engine, lambda layout: layout.update(schema="urn:bayandocs:lab:layout:v2")),
+        (engine, lambda layout: first(layout).update(baseline=86.4001)),
+        (engine, lambda layout: layout["pages"][0].update(width=1e10)),
+        (engine, lambda layout: layout["pages"][0].update(width="612")),
+    ]
+    return kept + [broken(base, change) for base, change in changes] + [b"{", compact(engine) + b"x"]
+
+
+def layout_pairs() -> List[bytes]:
+    """Inputs of layout_compare: the reference's layout JSON and the candidate's, each compact, with a NUL byte between them. The same layout twice; a page break and a line break that moved; a glyph that moved; a line that the candidate lacks, and a label that it has more; a right-to-left line whose glyphs differ; a long paragraph with a word more, long enough for the alignment's anchors; and the samples of lab/schema/samples/, the two from PDFs cut to their first lines so that two fit in an input of 64 KiB."""
+    base = engine_layout(LAYOUT_PAGES)
+    first, second = (list(page) for page in LAYOUT_PAGES)
+    moved_glyph = copy.deepcopy(base)
+    moved_glyph["pages"][0]["lines"][1]["glyphs"][3]["x"] += 1.5
+    ligature = copy.deepcopy(base)
+    rtl = ligature["pages"][0]["lines"][3]["glyphs"]
+    rtl[0].update(offset=rtl[1]["offset"], length=2)
+    del rtl[1]
+    paragraph = " ".join(f"word{number} of a long paragraph that wraps" for number in range(40))
+    changed = paragraph.replace("word0 ", "First ").replace("word20 ", "word20 and one more ").replace("word39 ", "last ")
+    wrapped, rewrapped = (without_glyphs(engine_layout([[text[start : start + 60] for start in range(0, len(text), 60)]])) for text in (paragraph, changed))
+    samples = {sample.name: json.loads(sample.read_bytes()) for sample in sorted(LAYOUT_SAMPLES.glob("*.json"))}
+    chromium = shortened(samples["pdf-chromium.json"], 4, 3)
+    libreoffice = shortened(samples["pdf-libreoffice.json"], 4, 3)
+    pairs = [
+        (base, base),
+        (base, engine_layout([first + second[:1], second[1:]])),
+        (base, engine_layout([[first[0], "The quick brown fox jumps", "over the lazy dog, and runs away.", first[3]], second])),
+        (base, moved_glyph),
+        (base, engine_layout([first[1:], second])),
+        (base, engine_layout([["1. " + first[0]] + first[1:], second])),
+        (base, ligature),
+        (pdf_layout(LAYOUT_PAGES), base),
+        (wrapped, rewrapped),
+        (samples["engine.json"], samples["engine.json"]),
+        (samples["word.json"], samples["engine.json"]),
+        (libreoffice, samples["engine.json"]),
+        (chromium, libreoffice),
+    ]
+    return [compact(reference) + b"\0" + compact(candidate) for reference, candidate in pairs]
+
+
 def seeds(output: Path) -> Dict[str, int]:
     """Writes the seeds of every target into output/<target>/, each named by the SHA-1 of its content, as libFuzzer names its inputs, and returns how many each target has."""
     kinds: Dict[str, List[bytes]] = {"documents": [], "content_types": [], "relationships": [], "core_properties": [], "xml_parts": []}
@@ -555,6 +835,9 @@ def seeds(output: Path) -> Dict[str, int]:
     kinds["tile_requests"] = tile_requests()
     kinds["configurations"] = configurations()
     kinds["recordings"] = [recording.read_bytes() for recording in sorted(RECORDINGS.glob("*.json"))]
+    kinds["measures"] = measure_texts()
+    kinds["layouts"] = layouts()
+    kinds["layout_pairs"] = layout_pairs()
     counts = {}
     for name, target in TARGETS.items():
         folder = output / name
