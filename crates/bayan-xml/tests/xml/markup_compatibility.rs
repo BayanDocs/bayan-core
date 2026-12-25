@@ -125,7 +125,7 @@ fn fragment_name(text: &str) -> &str {
     let end = text
         .find(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>')
         .unwrap();
-    &text[1..end]
+    text.get(1..end).unwrap()
 }
 
 /// A compact description of the events of processing `text` with `config`: `<name a=kind …>` for start tags (declarations left out; `[extension]` and `[not understood]` as flags), `</name>`, `ignored name` (with `preserve`), `unwrap name` and `/unwrap name`, `alternate` and `/alternate <selection>`, and `text "…"`.
@@ -672,7 +672,10 @@ fn reports_the_selected_alternative_and_keeps_the_whole_element() {
     let end = text.find("</mc:AlternateContent>").unwrap() + "</mc:AlternateContent>".len();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].0, Selection::Fallback);
-    assert_eq!(first_difference(&found[0].1, &text[start..end]), None);
+    assert_eq!(
+        first_difference(&found[0].1, text.get(start..end).unwrap()),
+        None
+    );
 }
 
 #[test]

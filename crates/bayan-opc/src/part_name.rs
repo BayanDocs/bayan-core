@@ -239,12 +239,20 @@ fn remove_dot_segments(path: &str) -> String {
             input = rest;
         } else if let Some(rest) = input.strip_prefix("./") {
             input = rest;
-        } else if input.starts_with("/./") {
-            input = &input[2..];
+        } else if let Some(rest) = input
+            .strip_prefix("/.")
+            .filter(|rest| rest.starts_with('/'))
+        {
+            // `/./…` becomes `/…`.
+            input = rest;
         } else if input == "/." {
             input = "/";
-        } else if input.starts_with("/../") || input == "/.." {
-            input = if input == "/.." { "/" } else { &input[3..] };
+        } else if let Some(rest) = input
+            .strip_prefix("/..")
+            .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+        {
+            // `/../…` becomes `/…`, and `/..` becomes `/`.
+            input = if rest.is_empty() { "/" } else { rest };
             let cut = output.rfind('/').unwrap_or_default();
             output.truncate(cut);
         } else if input == "." || input == ".." {
@@ -256,8 +264,10 @@ fn remove_dot_segments(path: &str) -> String {
                 .get(start..)
                 .and_then(|rest| rest.find('/'))
                 .map_or(input.len(), |slash| start + slash);
-            output.push_str(&input[..end]);
-            input = &input[end..];
+            // `end` is the position of a slash or the end of the text, a boundary of a character either way, so the split always succeeds; were it ever to fail, the rest would move as one segment, which still ends the loop.
+            let (segment, rest) = input.split_at_checked(end).unwrap_or((input, ""));
+            output.push_str(segment);
+            input = rest;
         }
     }
     output
@@ -574,5 +584,67 @@ mod tests {
         assert_eq!(remove_dot_segments("/a/.."), "/");
         assert_eq!(remove_dot_segments("/a/."), "/a/");
         assert_eq!(remove_dot_segments("/a/b/"), "/a/b/");
+    }
+
+    /// `remove_dot_segments` as it was before CORE-L7 took out its string slices, each written here as `get(…).unwrap()`, which panics exactly where the slice did.
+    fn remove_dot_segments_before(path: &str) -> String {
+        let mut input = path;
+        let mut output = String::with_capacity(path.len());
+        while !input.is_empty() {
+            if let Some(rest) = input.strip_prefix("../") {
+                input = rest;
+            } else if let Some(rest) = input.strip_prefix("./") {
+                input = rest;
+            } else if input.starts_with("/./") {
+                input = input.get(2..).unwrap();
+            } else if input == "/." {
+                input = "/";
+            } else if input.starts_with("/../") || input == "/.." {
+                input = if input == "/.." {
+                    "/"
+                } else {
+                    input.get(3..).unwrap()
+                };
+                let cut = output.rfind('/').unwrap_or_default();
+                output.truncate(cut);
+            } else if input == "." || input == ".." {
+                input = "";
+            } else {
+                let start = usize::from(input.starts_with('/'));
+                let end = input
+                    .get(start..)
+                    .and_then(|rest| rest.find('/'))
+                    .map_or(input.len(), |slash| start + slash);
+                output.push_str(input.get(..end).unwrap());
+                input = input.get(end..).unwrap();
+            }
+        }
+        output
+    }
+
+    #[test]
+    fn removes_dot_segments_as_before_without_slicing_strings() {
+        // Every path of up to seven characters made of `/`, `.`, `a` and `é`, a character of two bytes: 21,845 paths, which reach every branch.
+        let mut paths = vec![String::new()];
+        let mut shorter = 0;
+        for _ in 0..7 {
+            let longest = paths.len();
+            for index in shorter..longest {
+                for character in ['/', '.', 'a', 'é'] {
+                    let mut path = paths[index].clone();
+                    path.push(character);
+                    paths.push(path);
+                }
+            }
+            shorter = longest;
+        }
+        assert_eq!(paths.len(), 21_845);
+        for path in &paths {
+            assert_eq!(
+                remove_dot_segments(path),
+                remove_dot_segments_before(path),
+                "{path:?}"
+            );
+        }
     }
 }

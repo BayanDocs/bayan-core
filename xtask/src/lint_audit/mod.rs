@@ -6,7 +6,7 @@
 //!
 //! # How it works
 //!
-//! After the four Clippy runs, which stay as they are, so that the compiler remains the first line of enforcement, the audit compiles the workspace again in each run's configuration, with every guarded lint passed as `--force-warn <lint>` after `--` (`guarded.rs`). A force-warned lint is reported wherever it occurs, also where an attribute sets it to `allow` or `expect`, and the report is a warning that ignores `-D warnings`, so the runs enforce nothing by their exit status: after the Clippy runs passed, every occurrence they report is one that an attribute silences in those runs. Each occurrence must lie where an exception written out in full covers it ([`coverage`]); any other fails the step, with the lint, the file, the line and the macro that wrote the code, and so does an occurrence in a file that the source check did not read, which no exception written in the workspace can cover. The compiler reports code that a macro writes at the macro's own code, the same place for every call of the macro, so an occurrence is told apart by its places together with the whole chain of macro calls that wrote the code there, and each call is checked on its own: an exception that covers one call says nothing about another, which something else may silence. Lints set to `forbid` need nothing, because the compiler rejects every exception to them (error E0453). Before the runs, the audit checks the skip list against the pinned compiler with an empty crate ([`check_refusals`]).
+//! After the four Clippy runs, which stay as they are, so that the compiler remains the first line of enforcement, the audit compiles the workspace again in each run's configuration, with every guarded lint passed as `--force-warn <lint>` after `--` (`guarded.rs`). A force-warned lint is reported wherever it occurs, also where an attribute sets it to `allow` or `expect`, and the report is a warning that ignores `-D warnings`, so the runs enforce nothing by their exit status: after the Clippy runs passed, every occurrence they report of a lint that is on in the reporting member is one that an attribute silences in those runs. A lint that only other members' lint tables turn on, such as the parser crates' `clippy::indexing_slicing` in any other crate, is force-warned there too and reported where nothing silences it, because it is off; the audit leaves those occurrences out ([`Guarded::off`]) and counts them. Each occurrence must lie where an exception written out in full covers it ([`coverage`]); any other fails the step, with the lint, the file, the line and the macro that wrote the code, and so does an occurrence in a file that the source check did not read, which no exception written in the workspace can cover. The compiler reports code that a macro writes at the macro's own code, the same place for every call of the macro, so an occurrence is told apart by its places together with the whole chain of macro calls that wrote the code there, and each call is checked on its own: an exception that covers one call says nothing about another, which something else may silence. Lints set to `forbid` need nothing, because the compiler rejects every exception to them (error E0453). Before the runs, the audit checks the skip list against the pinned compiler with an empty crate ([`check_refusals`]).
 //!
 //! An exception inside a `cfg_attr` applies only where its condition holds, and `test` is one of the conditions, so the audit must know which unit reported each occurrence: the library compiled as itself or as its unit tests. Cargo's messages do not say, because both units have the same target. Each audit run therefore runs Cargo twice in the same configuration: first for the units that are not tests (`--lib --bins --examples`), then for all targets (`--all-targets`). Where the second run replays the messages of a target's unit that is not a test from the first, because it finds that very unit unchanged, what it reports beyond the first run for that target comes from tests; integration tests and benchmarks are always tests. The audit checks the replay instead of assuming it, with Cargo's `compiler-artifact` messages, because it often does not happen: without the tests and their dev-dependencies, Cargo can resolve the features of some dependencies differently (syn's, for one), so the first run checks those dependencies again in another variant, on a cold build folder, and compiles another unit of each member that uses them, which the second run then compiles again instead of replaying. For a target whose unit that is not a test the second run did not replay (another unit, with other files, one compiled again, or none), the audit cannot tell the tests' messages from the others, so it judges every occurrence of that target both as a test and as not a test, and an exception inside `cfg_attr` counts only if it holds both ways. The second run is the one whose units are checked for every member, and a message of the first run that the second does not repeat, for a target that it replayed, is an error. The audit runs share the build folder with the Clippy runs: their arguments differ, so Cargo recompiles the members in each, and the Clippy step's check of when each dependency file was written still holds for the units that each Clippy run compiles.
 //!
@@ -78,6 +78,8 @@ pub struct Audit<'a> {
     unknown: BTreeSet<String>,
     /// How many reports were of lints that the reporting member's lint table sets to `allow`.
     ignored: usize,
+    /// How many reports were of lints that another member's lint table turns on but that are off in the reporting member ([`Guarded::off`]), such as the parser crates' `clippy::indexing_slicing` in any other crate.
+    off: usize,
 }
 
 impl<'a> Audit<'a> {
@@ -105,6 +107,7 @@ impl<'a> Audit<'a> {
             occurrences: BTreeMap::new(),
             unknown: BTreeSet::new(),
             ignored: 0,
+            off: 0,
         })
     }
 
@@ -221,6 +224,15 @@ impl<'a> Audit<'a> {
             .is_some_and(|allowed| allowed.contains(&reported.lint))
         {
             self.ignored += 1;
+            return Ok(());
+        }
+        if self
+            .guarded
+            .off
+            .get(&reported.member)
+            .is_some_and(|off| off.contains(&reported.lint))
+        {
+            self.off += 1;
             return Ok(());
         }
         let root = self.root.join(&reported.root);
@@ -396,8 +408,8 @@ impl<'a> Audit<'a> {
         }
         let places = self.occurrences.len();
         Ok(format!(
-            "lint audit: an `#[expect(…, reason = \"…\")]` written out in full that names its lint covers each of the {places} places where the force-warned runs report a silenced lint, each call of a macro on its own ({} reports of lints that a lint table sets to allow are left out)",
-            self.ignored
+            "lint audit: an `#[expect(…, reason = \"…\")]` written out in full that names its lint covers each of the {places} places where the force-warned runs report a silenced lint, each call of a macro on its own ({} reports of lints that the reporting member's lint table sets to allow, and {} of lints that only other members' lint tables turn on, are left out)",
+            self.ignored, self.off
         ))
     }
 }
@@ -538,12 +550,16 @@ mod tests {
     }
 
     fn guarded(lints: &[&str], allowed: &[&str]) -> Guarded {
+        guarded_with_off(lints, allowed, &[])
+    }
+
+    /// What the audit force-warns, `lints`, with the lints that the member `a`'s lint table switches off, `allowed`, and those that are off in `a` although another member's table turns them on, `off`.
+    fn guarded_with_off(lints: &[&str], allowed: &[&str], off: &[&str]) -> Guarded {
         let defaults: Vec<String> = lints.iter().map(|lint| (*lint).to_owned()).collect();
-        let allowed = BTreeMap::from([(
-            "a".to_owned(),
-            allowed.iter().map(|lint| (*lint).to_owned()).collect(),
-        )]);
-        Guarded::new(&[], &defaults, "2024".to_owned(), allowed).unwrap()
+        let set = |lints: &[&str]| lints.iter().map(|lint| (*lint).to_owned()).collect();
+        let allowed = BTreeMap::from([("a".to_owned(), set(allowed))]);
+        let off = BTreeMap::from([("a".to_owned(), set(off))]);
+        Guarded::new(&[], &defaults, "2024".to_owned(), allowed, off).unwrap()
     }
 
     fn host() -> Config {
@@ -828,6 +844,64 @@ mod tests {
         assert!(
             summary.contains("each of the 0 places") && summary.contains("1 reports"),
             "{summary}"
+        );
+    }
+
+    /// Required by the orchestrator's decision on CORE-L7: the parser crates' lints are force-warned in every member, but judged only in a member whose lint table turns them on.
+    #[test]
+    fn judges_a_lint_only_where_the_members_lint_table_turns_it_on() {
+        const SLICE: &str = "clippy::indexing_slicing";
+        let workspace = Workspace::new(
+            "parser",
+            "/// The first byte.\npub fn first(bytes: &[u8]) -> u8 { bytes[0] }\n",
+        );
+        let message = workspace.message(SLICE, "bytes[0]", None);
+        let audit_with = |guarded: &Guarded| {
+            let mut audit = Audit::new(
+                &workspace.root,
+                &workspace.packages,
+                &workspace.sources,
+                guarded,
+            )
+            .unwrap();
+            audit
+                .add_compilation("run 1", &host(), &run(&[&message]))
+                .unwrap();
+            audit.finish()
+        };
+        // A member whose table turns the lint on: an occurrence that no exception written out in full covers fails.
+        let error = audit_with(&guarded(&["clippy::all", SLICE], &[])).unwrap_err();
+        assert!(
+            error.starts_with(UNCOVERED.0)
+                && error.contains(": `clippy::indexing_slicing` (run 1)"),
+            "{error}"
+        );
+        // A member whose table does not: the same report is left out, and counted.
+        let summary =
+            audit_with(&guarded_with_off(&["clippy::all", SLICE], &[], &[SLICE])).unwrap();
+        assert!(
+            summary.contains("each of the 0 places")
+                && summary.contains("0 reports of lints that the reporting member's lint table sets to allow, and 1 of lints that only other members' lint tables turn on"),
+            "{summary}"
+        );
+        // Being off for the member covers only that lint: another lint at the same place is still judged.
+        let other = workspace.message("clippy::unwrap_used", "bytes[0]", None);
+        let off_here = guarded_with_off(&["clippy::all", SLICE], &[], &[SLICE]);
+        let mut audit = Audit::new(
+            &workspace.root,
+            &workspace.packages,
+            &workspace.sources,
+            &off_here,
+        )
+        .unwrap();
+        audit
+            .add_compilation("run 1", &host(), &run(&[&message, &other]))
+            .unwrap();
+        let error = audit.finish().unwrap_err();
+        assert!(
+            error.contains("`clippy::unwrap_used`")
+                && !error.contains("`clippy::indexing_slicing`"),
+            "{error}"
         );
     }
 

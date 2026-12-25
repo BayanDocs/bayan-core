@@ -125,12 +125,14 @@ pub const DATA_FILES: [DataFiles; 11] = [
             "Cargo.toml",
             "clippy.toml",
             "crates/bayan-ffi/Cargo.toml",
+            "crates/bayan-opc/Cargo.toml",
             "crates/bayan-wasm/Cargo.toml",
+            "crates/bayan-xml/Cargo.toml",
             "deny.toml",
             "fuzz/deny.toml",
         ],
         members: &["xtask"],
-        reason: "the configuration that the gate enforces, which xtask's tests check as it is committed: the compiler flags of .cargo/config.toml, the lint tables of the root manifest and their copies in the binding crates, the bans of clippy.toml, and the license policies of the two deny.toml files (Clippy's own reading of the root Cargo.toml and clippy.toml is allowed separately)",
+        reason: "the configuration that the gate enforces, which xtask's tests check as it is committed: the compiler flags of .cargo/config.toml, the lint tables of the root manifest and their copies in the binding crates and the parser crates, the bans of clippy.toml, and the license policies of the two deny.toml files (Clippy's own reading of the root Cargo.toml and clippy.toml is allowed separately)",
     },
     DataFiles {
         files: &[
@@ -1009,6 +1011,7 @@ mod tests {
             &[],
             &["unknown_lints".to_owned(), "unused_must_use".to_owned()],
             "2024".to_owned(),
+            std::collections::BTreeMap::new(),
             std::collections::BTreeMap::new(),
         )
         .unwrap();

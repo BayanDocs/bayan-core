@@ -63,7 +63,7 @@ fn elements_by_depth(bytes: &[u8]) -> Vec<Vec<String>> {
             if found.len() < tag.depth() {
                 found.resize(tag.depth(), Vec::new());
             }
-            found[tag.depth() - 1].push(source.text()[tag.element_span()].to_owned());
+            found[tag.depth() - 1].push(source.text().get(tag.element_span()).unwrap().to_owned());
         }
     }
     found
