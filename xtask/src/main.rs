@@ -23,6 +23,7 @@ mod flags;
 mod json;
 mod layers;
 mod lint_audit;
+mod machine_paths;
 mod notices;
 mod outside_world;
 mod policy;
@@ -62,13 +63,17 @@ Commands:
   sdk [--target <triple>] [--out <folder>]
            Build the engine's C SDK (static and dynamic library, C header, JSON Schema,
            licence notices) for the host or a target, by default into
-           target/artifacts/bayan-core-sdk-<triple>.
+           target/artifacts/bayan-core-sdk-<triple>. Builds the engine with the build
+           machine's folders remapped, and fails if a file it packages still holds the
+           path of one (the home folder, Cargo's and rustup's homes, the checkout,
+           Cargo's build folder).
   wasm-package [--out <folder>]
            Build the engine's WebAssembly package for the web shell (module, glue, worker
            host, schema, TypeScript declarations, test page, licence notices), by default
            into target/artifacts/bayan-core-wasm. Needs wasm-bindgen-cli at the version of
            the wasm-bindgen crate in Cargo.lock (scripts/dev-setup.sh installs it).
-           Fails if the module imports anything that WASM_IMPORTS does not list.
+           Fails if the module imports anything that WASM_IMPORTS does not list, or if
+           a file it packages holds the path of a folder of the build machine, as sdk.
   c-driver [--sdk <folder>]
            Compile the C test driver against the SDK, linked statically and dynamically,
            and run both. Uses cc (or $CC), or MSVC's cl on Windows.

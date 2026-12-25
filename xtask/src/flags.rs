@@ -180,6 +180,15 @@ fn config_settings(text: &str) -> Result<Settings, String> {
     Ok(found)
 }
 
+/// Every `rustflags` setting of a Cargo configuration file, as where it was found (`[build]` or `[target.'<triple or cfg>']`) and its arguments, read as [`check`] reads them. The builds of the engine's artifacts use it to refuse configuration flags that they would no longer apply (`machine_paths.rs`).
+///
+/// # Errors
+///
+/// Fails on a file that this reader cannot understand, as [`check`] does.
+pub fn rustflags_settings(text: &str) -> Result<Vec<(String, Vec<String>)>, String> {
+    config_settings(text).map(|settings| settings.flags)
+}
+
 /// Reads the repository's Cargo configuration files that exist, as pairs of their path relative to `root` and their text.
 pub fn read_configs(root: &Path) -> Result<Vec<(String, String)>, String> {
     let mut configs = Vec::new();
