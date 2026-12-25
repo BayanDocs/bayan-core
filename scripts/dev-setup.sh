@@ -35,7 +35,7 @@
 # their other copies.
 set -euo pipefail
 
-NODE_VERSION=24.24.0 # Active LTS security release of 2026-12-07 (High-severity fixes in http2, TLS and crypto, among them CVE-2026-143941 and CVE-2026-143948, and OpenSSL 3.5.10); must equal NODE_VERSION in xtask/src/verify.rs and .github/workflows/verify.yml
+NODE_VERSION=24.24.0 # Maintenance LTS security release of 2026-12-07 (High-severity fixes in http2, TLS and crypto, among them CVE-2026-143941 and CVE-2026-143948, and OpenSSL 3.5.10); must equal NODE_VERSION in xtask/src/verify.rs and .github/workflows/verify.yml
 WASM_BINDGEN_VERSION=0.2.130 # must equal the wasm-bindgen crate in Cargo.lock (xtask test: dev_setup_pins_the_locked_wasm_bindgen)
 MIRI_TOOLCHAIN=nightly-2026-12-23 # must equal MIRI_TOOLCHAIN in xtask/src/artifacts.rs (xtask test: dev_setup_pins_the_miri_toolchain)
 

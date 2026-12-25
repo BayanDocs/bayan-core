@@ -46,7 +46,7 @@ env:
   CARGO_TERM_COLOR: always
   # Incremental compilation helps only when one machine rebuilds again and again, which these jobs never do.
   CARGO_INCREMENTAL: 0
-  # Node.js for the Node.js driver: the Active LTS security release of 2026-12-07, also the version of bayan-web's .nvmrc and the BayanDocs cloud environment. The
+  # Node.js for the Node.js driver: the Maintenance LTS security release of 2026-12-07, also the version of bayan-web's .nvmrc and the BayanDocs cloud environment. The
   # checksums in the Node.js step come from nodejs.org's SHASUMS256.txt for this version, whose signature by a key of the Node.js release
   # team (nodejs/release-keys) was checked on 2026-12-24; npmmirror's copy agrees. Change them only in the monthly dependency session.
   # Must equal NODE_VERSION in xtask/src/verify.rs, the Node.js that runs the gate's tests in WebAssembly (a test checks this).
@@ -72,7 +72,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     permissions:
-      contents: read
+      contents: read # check out the repository
     # The ID that the artifact service gave each target's tile digest, by which `Same tile everywhere` downloads it, never by its name
     # (FU-36). The runs of a matrix job share one set of outputs, which GitHub combines, so each target has an output of its own that takes a
     # value only in that target's run: matrix.target is fixed for each run, and an output whose expression gives an empty value is not set.
@@ -173,7 +173,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
-      contents: read
+      contents: read # check out the repository
     # The ID that the artifact service gave the uploaded package, by which the Node.js driver jobs download it, never by its name (FU-36).
     outputs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
@@ -253,7 +253,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     permissions:
-      contents: read
+      contents: read # check out the repository
     # The ID of each system's tile digest, by which `Same tile everywhere` downloads it (FU-36), one output per system as in the C SDK job;
     # an output's name cannot hold the dot of ubuntu-24.04.
     outputs:
@@ -481,7 +481,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
-      contents: read
+      contents: read # check out the repository
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

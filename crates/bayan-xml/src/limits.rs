@@ -13,7 +13,7 @@
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
-    /// The largest input, in bytes, before it is decoded. Default: 256 MiB, far more than the main part of a document of thousands of pages. bayan-opc's limit on the size of a part (512 MiB) comes first in practice; this one protects callers that read XML from elsewhere. Reading takes time in proportion to the size.
+    /// The largest input, in bytes, before it is decoded. Default: 256 MiB, far more than the main part of a document of thousands of pages. With both crates' default limits, this one, not bayan-opc's limit on the size of a part (512 MiB), is the one that binds for the parts that bayan-opc hands to its callers: bayan-opc decompresses a part of up to 512 MiB, and this limit then refuses one of more than 256 MiB. It also protects callers that read XML from elsewhere. Reading takes time in proportion to the size.
     pub max_size: usize,
     /// The deepest nesting of elements; the root element is at depth 1. Default: 256 (WordprocessingML nests about 15 levels deep, and every table nested in a table adds about four).
     pub max_depth: usize,
