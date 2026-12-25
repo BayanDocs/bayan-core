@@ -49,6 +49,7 @@ pub struct ZipEntry {
     crc32: u32,
     compressed_size: u64,
     uncompressed_size: u64,
+    header_offset: u64,
     data_offset: u64,
     folder: bool,
 }
@@ -77,6 +78,16 @@ impl ZipEntry {
     /// The size of the uncompressed data, in bytes.
     pub fn uncompressed_size(&self) -> u64 {
         self.uncompressed_size
+    }
+
+    /// Where the entry's local header starts in the archive: the offset that its central directory header gives, from the 32-bit field or, when that field holds the marker `0xFFFFFFFF`, from the ZIP64 extra field (APPNOTE 4.5.3). The reader found the local header there and checked it against the central directory header.
+    pub fn header_offset(&self) -> u64 {
+        self.header_offset
+    }
+
+    /// Where the entry's stored data starts in the archive: right after its local header's name and extra fields, which the local header's own lengths give. [`ZipArchive::raw_data`] is the [`ZipEntry::compressed_size`] bytes from here.
+    pub fn data_offset(&self) -> u64 {
+        self.data_offset
     }
 
     /// Whether the entry is a folder (its name ends with `/`). Folders hold no data and are not parts.
@@ -194,6 +205,7 @@ impl<'a> ZipArchive<'a> {
                 crc32: central.crc32,
                 compressed_size: central.compressed_size,
                 uncompressed_size: central.uncompressed_size,
+                header_offset: central.header_offset,
                 data_offset,
                 folder: central.folder,
             });

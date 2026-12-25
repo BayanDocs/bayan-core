@@ -15,6 +15,12 @@ fuzz_target!(|data: &[u8]| {
     };
     let mut writer = ZipWriter::new();
     for (index, entry) in archive.entries().iter().enumerate() {
+        let header = usize::try_from(entry.header_offset()).unwrap();
+        let start = usize::try_from(entry.data_offset()).unwrap();
+        assert_eq!(&data[header..header + 4], b"PK\x03\x04");
+        assert!(header + 30 <= start);
+        let raw = archive.raw_data(index).unwrap();
+        assert_eq!(&data[start..start + raw.len()], raw);
         let read = archive.read(index);
         let verified = archive.verify(index);
         assert_eq!(read.as_ref().err(), verified.as_ref().err());
