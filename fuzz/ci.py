@@ -283,7 +283,7 @@ def synthetic_vetting_parts() -> List[bytes]:
 
 
 def container_variants() -> List[bytes]:
-    """Whole packages for the safety check's container rules (LAB-002), written field by field from the smallest of the documents with valid checksums, so that mutation starts from structures that bayan-opc accepts and the check refuses: bytes in front of the first entry (beginning with PK, so that lab_scan takes the input as a package), bytes between the first entry and the second, a fake local header whose name runs over hidden bytes up to the first entry's data, data descriptors with their signature, and comments; and one with ZIP64 information in every header and ZIP64 end records, which the check refuses too, so that mutation reaches its rules for ZIP extra fields and ZIP64 end records with it (the documents bring Office's padding and extra fields of other kinds)."""
+    """Whole packages for the safety check's container rules (LAB-002), written field by field from the smallest of the documents with valid checksums, so that mutation starts from structures that bayan-opc accepts and the check refuses: bytes in front of the first entry (beginning with PK, so that lab_scan takes the input as a package), bytes between the first entry and the second, a fake local header whose name runs over hidden bytes up to the first entry's data, data descriptors with their signature, and comments; and one with ZIP64 information in every header, ZIP64 end records and data descriptors with 4-byte sizes, which the check refuses too, so that mutation reaches its rules for ZIP extra fields, ZIP64 end records and the width of data descriptors with it (the documents bring Office's padding and extra fields of other kinds)."""
     document = min(sorted(DOCUMENTS.glob("*.docx")), key=lambda path: path.stat().st_size)
     # A test file of this repository, not hostile input.
     with zipfile.ZipFile(document) as archive:
@@ -330,7 +330,7 @@ def container_variants() -> List[bytes]:
         package(prefix=fake + hidden),
         package(descriptors=True),
         package(entry_comment=b"an entry comment", comment=b"an archive comment"),
-        package(zip64=True),
+        package(zip64=True, descriptors=True),
     ]
 
 
