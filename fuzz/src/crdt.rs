@@ -329,10 +329,9 @@ const TEXTS: [&str; 10] = [
 fn edit(doc: &Doc, undo: &mut UndoManager, rng: &mut Rng) {
     let story = if rng.chance(1, 4) {
         let id = format!("s{}", rng.below(3));
-        doc.stories().get(&id).map_or_else(
-            || doc.stories().create(&id).expect("a story"),
-            |story| story,
-        )
+        doc.stories()
+            .get(&id)
+            .unwrap_or_else(|| doc.stories().create(&id).expect("a story"))
     } else {
         doc.main_story()
     };
@@ -396,7 +395,7 @@ fn edit(doc: &Doc, undo: &mut UndoManager, rng: &mut Rng) {
             let id = format!("p{}", rng.below(8));
             let entry = registry
                 .get(&id)
-                .map_or_else(|| registry.create(&id).expect("an entry"), |entry| entry);
+                .unwrap_or_else(|| registry.create(&id).expect("an entry"));
             let value = match rng.below(5) {
                 0 => Value::Str(["Heading1", "Normal", "ListParagraph"][rng.below(3)].to_owned()),
                 1 => Value::Int(i64::try_from(rng.below(14_400)).unwrap_or(0) - 720),
@@ -425,7 +424,7 @@ fn edit(doc: &Doc, undo: &mut UndoManager, rng: &mut Rng) {
             let registry = doc.registry("tables").expect("the registry");
             let table = registry
                 .get("t0")
-                .map_or_else(|| registry.create("t0").expect("a table"), |table| table);
+                .unwrap_or_else(|| registry.create("t0").expect("a table"));
             let rows = table.id_list("rows").expect("the rows");
             let count = rows.len();
             match rng.below(3) {
