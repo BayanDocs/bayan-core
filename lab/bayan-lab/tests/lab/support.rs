@@ -141,6 +141,8 @@ pub struct ZipLayout {
     pub directory_offset: Option<u32>,
     /// Whether to write ZIP64 end records, with the classic fields saturated.
     pub zip64: bool,
+    /// With `zip64`, whether the classic end record holds the real counts, size and offset instead of the markers, which bayan-opc accepts too.
+    pub zip64_classic_values: bool,
     /// Bytes between the central directory and the end records.
     pub gap: Vec<u8>,
     /// Bytes before the first local header, as another format's header in front of a package.
@@ -246,14 +248,14 @@ pub fn zip_with(entries: &[ZipEntry], layout: &ZipLayout) -> Vec<u8> {
     put32(&mut out, 0x0605_4b50);
     put16(&mut out, layout.disk);
     put16(&mut out, layout.directory_disk);
-    let declared = if layout.zip64 {
+    let declared = if layout.zip64 && !layout.zip64_classic_values {
         u16::MAX
     } else {
         layout.entries.unwrap_or(count)
     };
     put16(&mut out, declared);
     put16(&mut out, declared);
-    let (size, offset) = if layout.zip64 {
+    let (size, offset) = if layout.zip64 && !layout.zip64_classic_values {
         (u32::MAX, u32::MAX)
     } else {
         (

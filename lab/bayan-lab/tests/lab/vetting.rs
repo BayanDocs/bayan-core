@@ -244,11 +244,12 @@ fn folders_data_descriptors_and_zip64_are_accounted_for() {
         }
     }
     assert_accepted(&zip(&entries));
+    // With ZIP64 end records, every byte is still accounted for, so their own reason is the only one.
     let zip64 = ZipLayout {
         zip64: true,
         ..ZipLayout::default()
     };
-    assert_accepted(&zip_with(&entries, &zip64));
+    assert_refused_only(&zip_with(&entries, &zip64), Rejection::Zip64EndRecords);
 }
 
 // Bytes outside the package.
@@ -398,17 +399,40 @@ fn structures_that_hold_free_form_bytes() {
                 ..ZipLayout::default()
             },
         ),
-        zip_with(
-            &entries,
-            &ZipLayout {
-                zip64: true,
-                zip64_data: vec![1, 0, 4, 0, 9, 9, 9, 9],
-                ..ZipLayout::default()
-            },
-        ),
     ] {
         scan(&bytes, &Limits::DEFAULT).unwrap();
         assert_refused_only(&bytes, Rejection::ZipFreeFormBytes);
+    }
+    // ZIP64 extensible data, in a ZIP64 end record, which is refused for itself too.
+    let bytes = zip_with(
+        &entries,
+        &ZipLayout {
+            zip64: true,
+            zip64_data: vec![1, 0, 4, 0, 9, 9, 9, 9],
+            ..ZipLayout::default()
+        },
+    );
+    scan(&bytes, &Limits::DEFAULT).unwrap();
+    assert_eq!(
+        reasons(&bytes),
+        BTreeSet::from([Rejection::ZipFreeFormBytes, Rejection::Zip64EndRecords])
+    );
+}
+
+#[test]
+fn zip64_end_records_are_refused() {
+    // The ZIP64 end-of-central-directory record and its locator, which an archive needs only for more than 65,535 entries or a central directory beyond 4 GiB (APPNOTE 4.3.14 and 4.3.15; ECMA-376 Part 2 Annex B, Table B.1: "used only when needed"): with the markers in the classic end record, and with the real values there, which bayan-opc accepts too.
+    for classic_values in [false, true] {
+        let bytes = zip_with(
+            &rich().entries(),
+            &ZipLayout {
+                zip64: true,
+                zip64_classic_values: classic_values,
+                ..ZipLayout::default()
+            },
+        );
+        scan(&bytes, &Limits::DEFAULT).unwrap();
+        assert_refused_only(&bytes, Rejection::Zip64EndRecords);
     }
 }
 
