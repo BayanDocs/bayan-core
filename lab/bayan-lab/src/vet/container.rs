@@ -3,12 +3,15 @@
 //! bayan-opc finds a package from its end records and checks every structure it reads, but it accepts bytes before the first entry and between entries, as in a self-extracting archive, because the central directory gives every entry's position. A file can therefore begin as another format, such as RTF, and carry a clean `.docx` behind it, while Word recognizes a format from a file's content as well as its name. This module accounts for every byte of a package that bayan-opc has accepted: the local file headers, the entries' data and their data descriptors must follow one another from offset 0 without a gap up to the central directory, the central directory's headers must follow one another up to the end records, and the end records must end the file. It refuses, besides, the parts of these structures that hold any bytes a writer chooses and that no `.docx` needs: the archive comment, the entries' comments, a central directory signature (APPNOTE 4.3.13) and the extensible data of a ZIP64 end record.
 //!
 //! The walk reads only the fixed fields that it needs, from the structures that bayan-opc has already checked, and compares what it finds with bayan-opc's view: it must reach every entry exactly where bayan-opc found the entry's local header ([`ZipEntry::header_offset`], the offset that the entry's central directory header gives), and that local header must end exactly where bayan-opc found the entry's data ([`ZipEntry::data_offset`]); every entry must be reached once. A local header that no central directory header points to, such as a fake one whose name runs over hidden bytes up to a real entry's data, is never taken for an entry. Where it cannot account for a byte, it refuses the file.
+//!
+//! The extra fields of every local header and every central directory header, which hold any bytes a writer chooses inside the structures that the walk accounts for, are judged by [`extra_fields`]: only Office's padding and ZIP64 information, each in the form its specification gives.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use bayan_opc::zip::{ZipArchive, ZipEntry};
 
 use super::Rejection;
+use super::extra_fields::{self, Header};
 
 /// The signature of a local file header.
 const LOCAL_HEADER: u32 = 0x0403_4b50;
@@ -37,16 +40,19 @@ const ZIP64_EXTRA: u16 = 0x0001;
 /// The longest comment an end-of-central-directory record can have.
 const MAX_COMMENT: usize = 0xFFFF;
 
-/// Adds the reasons to refuse `bytes`, a package that bayan-opc opened as `zip`, for bytes outside its structures and for structures that hold free-form bytes.
+/// Adds the reasons to refuse `bytes`, a package that bayan-opc opened as `zip`, for bytes outside its structures, for structures that hold free-form bytes, and for extra fields that the check does not accept.
 pub fn check(bytes: &[u8], zip: &ZipArchive<'_>, reasons: &mut BTreeSet<Rejection>) {
-    let Some(directory) = directory(bytes, reasons) else {
-        reasons.insert(Rejection::BytesOutsidePackage);
-        return;
-    };
-    let accounted =
-        central_headers(bytes, zip, &directory, reasons) && entries(bytes, zip, &directory);
+    let accounted = directory(bytes, reasons).is_some_and(|directory| {
+        central_headers(bytes, zip, &directory, reasons) && entries(bytes, zip, &directory)
+    });
     if !accounted {
         reasons.insert(Rejection::BytesOutsidePackage);
+    }
+    // Every local header is judged, also where the walk stopped before it.
+    for entry in zip.entries() {
+        if local_extra_fields(bytes, entry, reasons).is_none() {
+            reasons.insert(Rejection::BytesOutsidePackage);
+        }
     }
 }
 
@@ -119,7 +125,7 @@ fn central_headers(
     }
 }
 
-/// The end of the central directory header at `at`, which must be `entry`'s; adds a reason for its comment. `None` if it is not there.
+/// The end of the central directory header at `at`, which must be `entry`'s; adds a reason for its comment and for extra fields that the check does not accept. `None` if it is not there.
 fn central_header(
     bytes: &[u8],
     at: usize,
@@ -138,10 +144,36 @@ fn central_header(
         return None;
     }
     let extra_end = extra_start.checked_add(extra)?;
+    let header = Header::Central {
+        compressed: u32_at(bytes, at, 20)?,
+        uncompressed: u32_at(bytes, at, 24)?,
+        offset: u32_at(bytes, at, 42)?,
+        disk: u16_at(bytes, at, 34)?,
+    };
+    extra_fields::check(bytes.get(extra_start..extra_end)?, header, entry, reasons);
     if comment != 0 {
         reasons.insert(Rejection::ZipFreeFormBytes);
     }
     extra_end.checked_add(comment)
+}
+
+/// Adds the reasons to refuse the extra fields of `entry`'s local header, which bayan-opc found at [`ZipEntry::header_offset`] and whose extra fields end where it found the entry's data. `None` if the header's fields are not there, which cannot be for a header that bayan-opc read.
+fn local_extra_fields(
+    bytes: &[u8],
+    entry: &ZipEntry,
+    reasons: &mut BTreeSet<Rejection>,
+) -> Option<()> {
+    let at = usize::try_from(entry.header_offset()).ok()?;
+    let name = usize::from(u16_at(bytes, at, 26)?);
+    let extra_start = at.checked_add(LOCAL_HEADER_SIZE)?.checked_add(name)?;
+    let extra_end = usize::try_from(entry.data_offset()).ok()?;
+    let header = Header::Local {
+        compressed: u32_at(bytes, at, 18)?,
+        uncompressed: u32_at(bytes, at, 22)?,
+        descriptor: u16_at(bytes, at, 6)? & HAS_DATA_DESCRIPTOR != 0,
+    };
+    extra_fields::check(bytes.get(extra_start..extra_end)?, header, entry, reasons);
+    Some(())
 }
 
 /// Walks the local file headers from offset 0 and checks that the entries, each with its header, data and data descriptor, follow one another without a gap up to the central directory, each starting exactly where bayan-opc found its local header, and that they are exactly bayan-opc's entries, each once.

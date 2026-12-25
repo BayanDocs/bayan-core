@@ -240,7 +240,7 @@ fn folders_data_descriptors_and_zip64_are_accounted_for() {
         }
         // Office pads its local headers with an extra field of its own.
         if index % 3 == 0 {
-            entry.local_extra = vec![0x20, 0xA2, 4, 0, 0, 0, 0, 0];
+            entry.local_extra = growth_hint(20);
         }
     }
     assert_accepted(&zip(&entries));
@@ -410,6 +410,291 @@ fn structures_that_hold_free_form_bytes() {
         scan(&bytes, &Limits::DEFAULT).unwrap();
         assert_refused_only(&bytes, Rejection::ZipFreeFormBytes);
     }
+}
+
+// ZIP extra fields.
+
+/// An extra field with the header ID `id` and the data `data` (APPNOTE 4.5.1).
+fn extra_field(id: u16, data: &[u8]) -> Vec<u8> {
+    let mut field = id.to_le_bytes().to_vec();
+    field.extend_from_slice(&u16::try_from(data.len()).unwrap().to_le_bytes());
+    field.extend_from_slice(data);
+    field
+}
+
+/// Office's padding, the growth hint of ECMA-376 Part 2 §7.3.8 (ID 0xA220), as Word writes it in local headers: the signature 0xA028, the padding's length, and `padding` zero bytes. The public corpus has paddings of 20, 32, 256 and 512 bytes.
+fn growth_hint(padding: u16) -> Vec<u8> {
+    let mut data = 0xA028_u16.to_le_bytes().to_vec();
+    data.extend_from_slice(&padding.to_le_bytes());
+    data.resize(data.len() + usize::from(padding), 0);
+    extra_field(0xA220, &data)
+}
+
+/// ZIP64 information (APPNOTE 4.5.3, ID 0x0001) that holds `values`, each 8 bytes wide.
+fn zip64_field(values: &[u64]) -> Vec<u8> {
+    let data: Vec<u8> = values
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect();
+    extra_field(0x0001, &data)
+}
+
+/// Where the local header of each of `entries` starts in `zip(entries)`.
+fn local_offsets(entries: &[ZipEntry]) -> Vec<u64> {
+    let mut at = 0_usize;
+    let mut offsets = Vec::new();
+    for entry in entries {
+        offsets.push(u64::try_from(at).unwrap());
+        at += local_header(entry).len()
+            + entry.data.len()
+            + entry.descriptor.as_ref().map_or(0, Vec::len);
+    }
+    offsets
+}
+
+/// The clean package's entries with ZIP64 information wherever `central` and `local` call for it, and with the values that bayan-opc reads: in each central directory header, the marker in the uncompressed size, the compressed size, the local header offset and the disk number where `central` says so, in that order, and their values in its ZIP64 field (the disk number 0); in each local header, if `local`, the marker in both sizes and both sizes in its ZIP64 field, uncompressed first.
+fn with_zip64(central: [bool; 4], local: bool) -> Vec<ZipEntry> {
+    let mut entries = rich().entries();
+    for entry in &mut entries {
+        let (compressed, uncompressed) = (entry.compressed_size, entry.uncompressed_size);
+        entry.local_sizes = Some((compressed, uncompressed));
+        if local {
+            entry.local_sizes = Some((u32::MAX, u32::MAX));
+            entry.local_extra = zip64_field(&[u64::from(uncompressed), u64::from(compressed)]);
+        }
+    }
+    let offsets = local_offsets(&entries);
+    for (entry, offset) in entries.iter_mut().zip(offsets) {
+        let [uncompressed, compressed, at, disk] = central;
+        let mut data = Vec::new();
+        if uncompressed {
+            data.extend_from_slice(&u64::from(entry.uncompressed_size).to_le_bytes());
+            entry.uncompressed_size = u32::MAX;
+        }
+        if compressed {
+            data.extend_from_slice(&u64::from(entry.compressed_size).to_le_bytes());
+            entry.compressed_size = u32::MAX;
+        }
+        if at {
+            data.extend_from_slice(&offset.to_le_bytes());
+            entry.offset = Some(u32::MAX);
+        }
+        if disk {
+            data.extend_from_slice(&0_u32.to_le_bytes());
+            entry.disk = u16::MAX;
+        }
+        if !data.is_empty() {
+            entry.extra = extra_field(0x0001, &data);
+        }
+    }
+    entries
+}
+
+/// The clean package with `change` made to its entry `index` (0 is the content types stream).
+fn with_entry_changed(index: usize, change: impl FnOnce(&mut ZipEntry)) -> Vec<u8> {
+    let mut entries = rich().entries();
+    change(entries.get_mut(index).unwrap());
+    zip(&entries)
+}
+
+#[test]
+fn office_padding_and_zip64_information_are_accepted() {
+    // Office's padding in every local header, in the four lengths of the public corpus.
+    let mut entries = rich().entries();
+    for (index, entry) in entries.iter_mut().enumerate() {
+        entry.local_extra = growth_hint([20, 32, 256, 512][index % 4]);
+    }
+    assert_accepted(&zip(&entries));
+    // ZIP64 information where a header calls for it, in each arrangement: every field of the central directory header and both sizes of the local header, the central directory's sizes or offset alone, the local header's sizes alone, and with Office's padding after the local header's ZIP64 field.
+    for (central, local) in [
+        ([true, true, true, true], true),
+        ([true, true, false, false], false),
+        ([false, false, true, false], false),
+        ([false, false, false, true], false),
+        ([false, false, false, false], true),
+    ] {
+        let bytes = zip(&with_zip64(central, local));
+        scan(&bytes, &Limits::DEFAULT).unwrap();
+        assert_accepted(&bytes);
+    }
+    let mut entries = with_zip64([false; 4], true);
+    for entry in &mut entries {
+        entry.local_extra.extend_from_slice(&growth_hint(32));
+    }
+    assert_accepted(&zip(&entries));
+    // A local header whose data descriptor follows the data gives its sizes as zero there (APPNOTE 4.4.4), in its ZIP64 field too, and the data descriptor's sizes are then 8 bytes wide.
+    let bytes = with_entry_changed(2, |entry| {
+        entry.flags |= 0x0008;
+        entry.local_sizes = Some((u32::MAX, u32::MAX));
+        entry.local_extra = zip64_field(&[0, 0]);
+        let mut descriptor = entry.crc32.to_le_bytes().to_vec();
+        descriptor.extend_from_slice(&u64::from(entry.compressed_size).to_le_bytes());
+        descriptor.extend_from_slice(&u64::from(entry.uncompressed_size).to_le_bytes());
+        entry.descriptor = Some(descriptor);
+    });
+    scan(&bytes, &Limits::DEFAULT).unwrap();
+    assert_accepted(&bytes);
+}
+
+/// Extra fields of other kinds: the three that the public corpus has besides Office's padding (NTFS times, APPNOTE 4.5.5; Info-ZIP's extended timestamp and its Unix owner IDs), and others that tools write (a Java archive's marker, Apache Commons Compress's alignment padding, WinZip's AES encryption, and an ID nobody registered holding another format's header). bayan-opc reads none of them, and accepts them all.
+fn other_kinds() -> Vec<Vec<u8>> {
+    let mut ntfs = vec![0; 4];
+    ntfs.extend_from_slice(&[1, 0, 24, 0]);
+    ntfs.extend_from_slice(&[0x5A; 24]);
+    vec![
+        extra_field(0x000A, &ntfs),
+        extra_field(0x5455, &[1, 0x80, 0x37, 0x5C, 0x62]),
+        extra_field(0x7875, &[1, 4, 0xE8, 3, 0, 0, 4, 0xE8, 3, 0, 0]),
+        extra_field(0xCAFE, &[]),
+        extra_field(0xA11E, &[4, 0x80, 0, 0]),
+        extra_field(0x9901, &[2, 0, b'A', b'E', 3, 8, 0]),
+        extra_field(0x1234, b"{\\rtf1 hidden}"),
+    ]
+}
+
+#[test]
+fn extra_fields_of_other_kinds_are_refused() {
+    for field in other_kinds() {
+        for bytes in [
+            with_entry_changed(1, |entry| entry.local_extra.clone_from(&field)),
+            with_entry_changed(1, |entry| entry.extra.clone_from(&field)),
+            // After Office's padding, in a local header.
+            with_entry_changed(3, |entry| {
+                entry.local_extra = growth_hint(20);
+                entry.local_extra.extend_from_slice(&field);
+            }),
+        ] {
+            scan(&bytes, &Limits::DEFAULT).unwrap();
+            assert_refused_only(&bytes, Rejection::UnacceptedExtraField);
+        }
+    }
+    // Office's padding where ECMA-376 Part 2 does not put it, in a central directory header, and a second one in a local header.
+    for bytes in [
+        with_entry_changed(1, |entry| entry.extra = growth_hint(20)),
+        with_entry_changed(1, |entry| entry.local_extra = growth_hint(20).repeat(2)),
+    ] {
+        scan(&bytes, &Limits::DEFAULT).unwrap();
+        assert_refused_only(&bytes, Rejection::UnacceptedExtraField);
+    }
+    // A few zero bytes after the last field, too few to form one, which bayan-opc lets pass.
+    for bytes in [
+        with_entry_changed(1, |entry| {
+            entry.local_extra = growth_hint(20);
+            entry.local_extra.push(0);
+        }),
+        with_entry_changed(1, |entry| entry.local_extra = vec![0; 3]),
+        with_entry_changed(1, |entry| entry.extra = vec![0; 2]),
+    ] {
+        scan(&bytes, &Limits::DEFAULT).unwrap();
+        assert_refused_only(&bytes, Rejection::UnacceptedExtraField);
+    }
+}
+
+#[test]
+fn office_padding_holds_nothing_but_its_signature_its_length_and_zeros() {
+    let padding =
+        |data: &[u8]| with_entry_changed(1, |entry| entry.local_extra = extra_field(0xA220, data));
+    let mut filled = 0xA028_u16.to_le_bytes().to_vec();
+    filled.extend_from_slice(&32_u16.to_le_bytes());
+    let mut last = filled.clone();
+    // Padding filled with a byte other than zero, as in 23 documents of the public corpus.
+    filled.resize(filled.len() + 32, 0x20);
+    // One byte other than zero, at the end.
+    last.resize(last.len() + 31, 0);
+    last.push(1);
+    // Another format's header.
+    let mut hidden = 0xA028_u16.to_le_bytes().to_vec();
+    hidden.extend_from_slice(&14_u16.to_le_bytes());
+    hidden.extend_from_slice(b"{\\rtf1 hidden}");
+    // A length that is not the padding's.
+    let mut length = 0xA028_u16.to_le_bytes().to_vec();
+    length.extend_from_slice(&32_u16.to_le_bytes());
+    length.resize(length.len() + 20, 0);
+    for bytes in [
+        padding(&filled),
+        padding(&last),
+        padding(&hidden),
+        padding(&length),
+        // Another signature than 0xA028, or none at all, as an earlier test wrote Office's padding.
+        padding(&[0x29, 0xA0, 0, 0]),
+        padding(&[0, 0, 0, 0]),
+        // Too short to hold its signature and its length.
+        padding(&[]),
+        padding(&[0x28, 0xA0]),
+    ] {
+        scan(&bytes, &Limits::DEFAULT).unwrap();
+        assert_refused_only(&bytes, Rejection::ExtraFieldContents);
+    }
+    // The signature and a length of zero, without padding, is Office's padding with none left.
+    assert_accepted(&padding(&[0x28, 0xA0, 0, 0]));
+}
+
+#[test]
+fn zip64_information_only_where_its_header_calls_for_it_and_as_it_calls_for_it() {
+    let (compressed, uncompressed) = {
+        let entries = rich().entries();
+        let entry = &entries[1];
+        (
+            u64::from(entry.compressed_size),
+            u64::from(entry.uncompressed_size),
+        )
+    };
+    let offset = local_offsets(&rich().entries())[1];
+    for bytes in [
+        // In a local header whose sizes hold no marker: bayan-opc reads those and leaves the field unread, while a reader that takes the field's sizes when it finds one reads them; with the entry's own sizes, and with others.
+        with_entry_changed(1, |entry| {
+            entry.local_extra = zip64_field(&[uncompressed, compressed])
+        }),
+        with_entry_changed(1, |entry| {
+            entry.local_extra = zip64_field(&[uncompressed * 2, compressed * 2])
+        }),
+        // In a central directory header that holds no marker, with the entry's values and with another offset.
+        with_entry_changed(1, |entry| {
+            entry.extra = zip64_field(&[uncompressed, compressed, offset])
+        }),
+        with_entry_changed(1, |entry| {
+            entry.extra = zip64_field(&[uncompressed, compressed, 0])
+        }),
+        // More values than the markers call for: bayan-opc reads the offset first and leaves the rest unread, while a reader that takes the values at fixed places reads another offset.
+        with_entry_changed(1, |entry| {
+            entry.offset = Some(u32::MAX);
+            entry.extra = zip64_field(&[offset, 0]);
+        }),
+        // A local header with both markers and more than both sizes.
+        with_entry_changed(1, |entry| {
+            entry.local_sizes = Some((u32::MAX, u32::MAX));
+            entry.local_extra = zip64_field(&[uncompressed, compressed, 7]);
+        }),
+        // A local header with one marker: bayan-opc reads both sizes from the field, while a reader that takes only the marked one from it reads the field's first value as the compressed size.
+        with_entry_changed(1, |entry| {
+            entry.local_sizes = Some((u32::MAX, u32::try_from(uncompressed).unwrap()));
+            entry.local_extra = zip64_field(&[uncompressed, compressed]);
+        }),
+        with_entry_changed(1, |entry| {
+            entry.local_sizes = Some((u32::try_from(compressed).unwrap(), u32::MAX));
+            entry.local_extra = zip64_field(&[uncompressed, compressed]);
+        }),
+        // Before a data descriptor, one size zero and the other not.
+        with_entry_changed(1, |entry| {
+            entry.flags |= 0x0008;
+            entry.local_sizes = Some((u32::MAX, u32::MAX));
+            entry.local_extra = zip64_field(&[0, compressed]);
+            let mut descriptor = entry.crc32.to_le_bytes().to_vec();
+            descriptor.extend_from_slice(&compressed.to_le_bytes());
+            descriptor.extend_from_slice(&uncompressed.to_le_bytes());
+            entry.descriptor = Some(descriptor);
+        }),
+    ] {
+        scan(&bytes, &Limits::DEFAULT).unwrap();
+        assert_refused_only(&bytes, Rejection::ExtraFieldContents);
+    }
+    // Where the two headers give other sizes, bayan-opc refuses the package itself.
+    let bytes = with_entry_changed(1, |entry| {
+        entry.local_sizes = Some((u32::MAX, u32::MAX));
+        entry.local_extra = zip64_field(&[uncompressed + 1, compressed]);
+    });
+    assert!(scan(&bytes, &Limits::DEFAULT).is_err());
+    assert_refused_only(&bytes, Rejection::PackageRefused);
 }
 
 #[test]

@@ -61,6 +61,8 @@ pub struct ZipEntry {
     pub compressed_size: u32,
     /// The declared uncompressed size.
     pub uncompressed_size: u32,
+    /// The compressed and uncompressed sizes in the local header, if they are to differ from the declared ones, which the central directory holds.
+    pub local_sizes: Option<(u32, u32)>,
     /// The "version made by" field; its high byte is the host system (3 for Unix).
     pub version_made_by: u16,
     /// The external attributes; on Unix, the high half is the file mode.
@@ -95,6 +97,7 @@ impl ZipEntry {
             crc32: crc32(content),
             compressed_size: size,
             uncompressed_size: size,
+            local_sizes: None,
             version_made_by: 20,
             external_attributes: 0,
             disk: 0,
@@ -281,8 +284,11 @@ pub fn local_header(entry: &ZipEntry) -> Vec<u8> {
     put16(&mut out, 0); // time
     put16(&mut out, 0x21); // date: 1980-01-01
     put32(&mut out, entry.crc32);
-    put32(&mut out, entry.compressed_size);
-    put32(&mut out, entry.uncompressed_size);
+    let (compressed, uncompressed) = entry
+        .local_sizes
+        .unwrap_or((entry.compressed_size, entry.uncompressed_size));
+    put32(&mut out, compressed);
+    put32(&mut out, uncompressed);
     put16(&mut out, len16(local_name));
     put16(&mut out, len16(&entry.local_extra));
     out.extend_from_slice(local_name);
