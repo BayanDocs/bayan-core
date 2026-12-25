@@ -505,7 +505,7 @@ fn office_padding_and_zip64_information_are_accepted() {
         entry.local_extra = growth_hint([20, 32, 256, 512][index % 4]);
     }
     assert_accepted(&zip(&entries));
-    // ZIP64 information where a header calls for it, in each arrangement: every field of the central directory header and both sizes of the local header, the central directory's sizes or offset alone, the local header's sizes alone, and with Office's padding after the local header's ZIP64 field.
+    // ZIP64 information where a header calls for it, in each arrangement: every field of the central directory header and both sizes of the local header, the central directory's sizes, offset or disk number alone, the local header's sizes alone, and with Office's padding after the local header's ZIP64 field.
     for (central, local) in [
         ([true, true, true, true], true),
         ([true, true, false, false], false),
