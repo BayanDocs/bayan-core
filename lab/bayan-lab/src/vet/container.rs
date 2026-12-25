@@ -2,11 +2,11 @@
 //!
 //! bayan-opc finds a package from its end records and checks every structure it reads, but it accepts bytes before the first entry and between entries, as in a self-extracting archive, because the central directory gives every entry's position. A file can therefore begin as another format, such as RTF, and carry a clean `.docx` behind it, while Word recognizes a format from a file's content as well as its name. This module accounts for every byte of a package that bayan-opc has accepted: the local file headers, the entries' data and their data descriptors must follow one another from offset 0 without a gap up to the central directory, the central directory's headers must follow one another up to the end records, and the end records must end the file. It refuses, besides, the parts of these structures that hold any bytes a writer chooses and that no `.docx` needs: the archive comment, the entries' comments, a central directory signature (APPNOTE 4.3.13) and the extensible data of a ZIP64 end record.
 //!
-//! The walk reads only the fixed fields that it needs, from the structures that bayan-opc has already checked, and compares what it finds with bayan-opc's view: it must reach every entry exactly where the entry's central directory header says that its local header starts (the field bayan-opc reads the local header from), and that local header must end exactly where bayan-opc found the entry's data; every entry must be reached once. A local header that no central directory header points to, such as a fake one whose name runs over hidden bytes up to a real entry's data, is never taken for an entry. Where it cannot account for a byte, it refuses the file.
+//! The walk reads only the fixed fields that it needs, from the structures that bayan-opc has already checked, and compares what it finds with bayan-opc's view: it must reach every entry exactly where bayan-opc found the entry's local header ([`ZipEntry::header_offset`], the offset that the entry's central directory header gives), and that local header must end exactly where bayan-opc found the entry's data ([`ZipEntry::data_offset`]); every entry must be reached once. A local header that no central directory header points to, such as a fake one whose name runs over hidden bytes up to a real entry's data, is never taken for an entry. Where it cannot account for a byte, it refuses the file.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use bayan_opc::zip::ZipArchive;
+use bayan_opc::zip::{ZipArchive, ZipEntry};
 
 use super::Rejection;
 
@@ -43,8 +43,8 @@ pub fn check(bytes: &[u8], zip: &ZipArchive<'_>, reasons: &mut BTreeSet<Rejectio
         reasons.insert(Rejection::BytesOutsidePackage);
         return;
     };
-    let accounted = central_headers(bytes, zip, &directory, reasons)
-        .is_some_and(|headers| entries(bytes, zip, &directory, &headers));
+    let accounted =
+        central_headers(bytes, zip, &directory, reasons) && entries(bytes, zip, &directory);
     if !accounted {
         reasons.insert(Rejection::BytesOutsidePackage);
     }
@@ -94,77 +94,65 @@ fn directory(bytes: &[u8], reasons: &mut BTreeSet<Rejection>) -> Option<Director
     (directory.start <= directory.end && directory.end <= bytes.len()).then_some(directory)
 }
 
-/// Walks the central directory's headers, in the order of bayan-opc's entries, and checks that they end exactly where the directory must end; adds a reason for an entry's comment and for a central directory signature after the headers. Returns the offset of each entry's local header, in the order of bayan-opc's entries, or `None` if a header was not where bayan-opc found it.
+/// Walks the central directory's headers, in the order of bayan-opc's entries, and checks that they end exactly where the directory must end; adds a reason for an entry's comment and for a central directory signature after the headers. Returns `false` if a header was not where bayan-opc found it.
 fn central_headers(
     bytes: &[u8],
     zip: &ZipArchive<'_>,
     directory: &Directory,
     reasons: &mut BTreeSet<Rejection>,
-) -> Option<Vec<usize>> {
-    let mut headers = Vec::with_capacity(zip.entries().len());
+) -> bool {
     let mut at = directory.start;
     for entry in zip.entries() {
-        if u32_at(bytes, at, 0)? != CENTRAL_HEADER {
-            return None;
-        }
-        let name = usize::from(u16_at(bytes, at, 28)?);
-        let extra = usize::from(u16_at(bytes, at, 30)?);
-        let comment = usize::from(u16_at(bytes, at, 32)?);
-        let name_start = at.checked_add(CENTRAL_HEADER_SIZE)?;
-        let extra_start = name_start.checked_add(name)?;
-        if bytes.get(name_start..extra_start)? != entry.name().as_bytes() {
-            return None;
-        }
-        let extra_end = extra_start.checked_add(extra)?;
-        headers.push(local_header_offset(
-            bytes,
-            at,
-            bytes.get(extra_start..extra_end)?,
-        )?);
-        if comment != 0 {
-            reasons.insert(Rejection::ZipFreeFormBytes);
-        }
-        at = extra_end.checked_add(comment)?;
+        let Some(next) = central_header(bytes, at, entry, reasons) else {
+            return false;
+        };
+        at = next;
     }
     // bayan-opc accepts nothing between the last header and the end records but a central directory signature that fills the space exactly.
     match at.cmp(&directory.end) {
-        core::cmp::Ordering::Equal => Some(headers),
+        core::cmp::Ordering::Equal => true,
         core::cmp::Ordering::Less => {
             reasons.insert(Rejection::ZipFreeFormBytes);
-            Some(headers)
+            true
         }
-        core::cmp::Ordering::Greater => None,
+        core::cmp::Ordering::Greater => false,
     }
 }
 
-/// The offset of the local header that the central directory header at `at`, with the extra fields `extra`, gives for its entry, as bayan-opc reads it: the 32-bit field, or, when that holds the marker `0xFFFFFFFF`, the value in the ZIP64 extra field, which holds, in this order, the uncompressed size, the compressed size and the offset, each only if its 32-bit field holds the marker (APPNOTE 4.5.3).
-fn local_header_offset(bytes: &[u8], at: usize, extra: &[u8]) -> Option<usize> {
-    let offset = u32_at(bytes, at, 42)?;
-    if offset != u32::MAX {
-        return usize::try_from(offset).ok();
+/// The end of the central directory header at `at`, which must be `entry`'s; adds a reason for its comment. `None` if it is not there.
+fn central_header(
+    bytes: &[u8],
+    at: usize,
+    entry: &ZipEntry,
+    reasons: &mut BTreeSet<Rejection>,
+) -> Option<usize> {
+    if u32_at(bytes, at, 0)? != CENTRAL_HEADER {
+        return None;
     }
-    let mut position = 0_usize;
-    for size_field in [24, 20] {
-        if u32_at(bytes, at, size_field)? == u32::MAX {
-            position = position.checked_add(8)?;
-        }
+    let name = usize::from(u16_at(bytes, at, 28)?);
+    let extra = usize::from(u16_at(bytes, at, 30)?);
+    let comment = usize::from(u16_at(bytes, at, 32)?);
+    let name_start = at.checked_add(CENTRAL_HEADER_SIZE)?;
+    let extra_start = name_start.checked_add(name)?;
+    if bytes.get(name_start..extra_start)? != entry.name().as_bytes() {
+        return None;
     }
-    usize::try_from(u64_at(zip64_extra(extra)?, position, 0)?).ok()
+    let extra_end = extra_start.checked_add(extra)?;
+    if comment != 0 {
+        reasons.insert(Rejection::ZipFreeFormBytes);
+    }
+    extra_end.checked_add(comment)
 }
 
-/// Walks the local file headers from offset 0 and checks that the entries, each with its header, data and data descriptor, follow one another without a gap up to the central directory, each starting exactly where its central directory header says (`headers`, in the order of bayan-opc's entries), and that they are exactly bayan-opc's entries, each once.
-fn entries(bytes: &[u8], zip: &ZipArchive<'_>, directory: &Directory, headers: &[usize]) -> bool {
-    // Each entry, with the offset of its data, by the offset of its local header. bayan-opc's raw data of an entry is a slice of `bytes`, so its position in `bytes` is the difference of the two addresses.
-    let base = bytes.as_ptr().addr();
+/// Walks the local file headers from offset 0 and checks that the entries, each with its header, data and data descriptor, follow one another without a gap up to the central directory, each starting exactly where bayan-opc found its local header, and that they are exactly bayan-opc's entries, each once.
+fn entries(bytes: &[u8], zip: &ZipArchive<'_>, directory: &Directory) -> bool {
+    // Each entry by the offset of its local header.
     let mut by_header = BTreeMap::new();
-    for (index, &header) in headers.iter().enumerate() {
-        let Ok(data) = zip.raw_data(index) else {
+    for (index, entry) in zip.entries().iter().enumerate() {
+        let Ok(header) = usize::try_from(entry.header_offset()) else {
             return false;
         };
-        let Some(data_start) = data.as_ptr().addr().checked_sub(base) else {
-            return false;
-        };
-        if by_header.insert(header, (index, data_start)).is_some() {
+        if by_header.insert(header, index).is_some() {
             return false;
         }
     }
@@ -172,10 +160,14 @@ fn entries(bytes: &[u8], zip: &ZipArchive<'_>, directory: &Directory, headers: &
     let mut at = 0_usize;
     while at < directory.start {
         // The walk only moves forward, so each entry is reached at most once.
-        let Some(&(index, data_start)) = by_header.get(&at) else {
+        let Some(&index) = by_header.get(&at) else {
             return false;
         };
-        let Some(next) = entry_at(bytes, zip, at, index, data_start) else {
+        let Some(next) = zip
+            .entries()
+            .get(index)
+            .and_then(|entry| entry_at(bytes, entry, at))
+        else {
             return false;
         };
         visited += 1;
@@ -184,14 +176,8 @@ fn entries(bytes: &[u8], zip: &ZipArchive<'_>, directory: &Directory, headers: &
     at == directory.start && visited == zip.entries().len()
 }
 
-/// The end of the entry `index`, whose local header is at `at` and whose data bayan-opc found at `data_start`: the local header must end exactly there.
-fn entry_at(
-    bytes: &[u8],
-    zip: &ZipArchive<'_>,
-    at: usize,
-    index: usize,
-    data_start: usize,
-) -> Option<usize> {
+/// The end of `entry`, whose local header is at `at`: the local header must end exactly where bayan-opc found the entry's data.
+fn entry_at(bytes: &[u8], entry: &ZipEntry, at: usize) -> Option<usize> {
     if u32_at(bytes, at, 0)? != LOCAL_HEADER {
         return None;
     }
@@ -199,10 +185,10 @@ fn entry_at(
     let name = usize::from(u16_at(bytes, at, 26)?);
     let extra = usize::from(u16_at(bytes, at, 28)?);
     let extra_start = at.checked_add(LOCAL_HEADER_SIZE)?.checked_add(name)?;
+    let data_start = usize::try_from(entry.data_offset()).ok()?;
     if extra_start.checked_add(extra)? != data_start {
         return None;
     }
-    let entry = zip.entries().get(index)?;
     let data_end = data_start.checked_add(usize::try_from(entry.compressed_size()).ok()?)?;
     if flags & HAS_DATA_DESCRIPTOR == 0 {
         return Some(data_end);
