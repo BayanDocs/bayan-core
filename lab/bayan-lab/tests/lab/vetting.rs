@@ -350,14 +350,14 @@ fn a_fake_local_header_cannot_hide_bytes() {
 
 #[test]
 fn a_local_header_offset_in_a_zip64_extra_field_is_followed() {
-    // The first entry's central directory header gives its local header's offset (0) in the ZIP64 extra field, with the marker in the 32-bit field.
+    // The first entry's central directory header gives its local header's offset (0) in the ZIP64 extra field, with the marker in the 32-bit field. The check refuses ZIP64 information, which no document within its limits needs, but its walk still finds every entry where bayan-opc did, so that is the only reason.
     let mut entries = rich().entries();
     let first = entries.get_mut(0).unwrap();
     first.offset = Some(u32::MAX);
     first.extra = vec![0x01, 0x00, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     let bytes = zip(&entries);
     scan(&bytes, &Limits::DEFAULT).unwrap();
-    assert_accepted(&bytes);
+    assert_refused_only(&bytes, Rejection::UnacceptedExtraField);
     // An offset there that does not match where the entry is: bayan-opc refuses it.
     entries.get_mut(0).unwrap().extra = vec![0x01, 0x00, 8, 0, 7, 0, 0, 0, 0, 0, 0, 0];
     assert_refused(&zip(&entries), Rejection::PackageRefused);
@@ -498,42 +498,13 @@ fn with_entry_changed(index: usize, change: impl FnOnce(&mut ZipEntry)) -> Vec<u
 }
 
 #[test]
-fn office_padding_and_zip64_information_are_accepted() {
+fn office_padding_is_accepted() {
     // Office's padding in every local header, in the four lengths of the public corpus.
     let mut entries = rich().entries();
     for (index, entry) in entries.iter_mut().enumerate() {
         entry.local_extra = growth_hint([20, 32, 256, 512][index % 4]);
     }
     assert_accepted(&zip(&entries));
-    // ZIP64 information where a header calls for it, in each arrangement: every field of the central directory header and both sizes of the local header, the central directory's sizes, offset or disk number alone, the local header's sizes alone, and with Office's padding after the local header's ZIP64 field.
-    for (central, local) in [
-        ([true, true, true, true], true),
-        ([true, true, false, false], false),
-        ([false, false, true, false], false),
-        ([false, false, false, true], false),
-        ([false, false, false, false], true),
-    ] {
-        let bytes = zip(&with_zip64(central, local));
-        scan(&bytes, &Limits::DEFAULT).unwrap();
-        assert_accepted(&bytes);
-    }
-    let mut entries = with_zip64([false; 4], true);
-    for entry in &mut entries {
-        entry.local_extra.extend_from_slice(&growth_hint(32));
-    }
-    assert_accepted(&zip(&entries));
-    // A local header whose data descriptor follows the data gives its sizes as zero there (APPNOTE 4.4.4), in its ZIP64 field too, and the data descriptor's sizes are then 8 bytes wide.
-    let bytes = with_entry_changed(2, |entry| {
-        entry.flags |= 0x0008;
-        entry.local_sizes = Some((u32::MAX, u32::MAX));
-        entry.local_extra = zip64_field(&[0, 0]);
-        let mut descriptor = entry.crc32.to_le_bytes().to_vec();
-        descriptor.extend_from_slice(&u64::from(entry.compressed_size).to_le_bytes());
-        descriptor.extend_from_slice(&u64::from(entry.uncompressed_size).to_le_bytes());
-        entry.descriptor = Some(descriptor);
-    });
-    scan(&bytes, &Limits::DEFAULT).unwrap();
-    assert_accepted(&bytes);
 }
 
 /// Extra fields of other kinds: the three that the public corpus has besides Office's padding (NTFS times, APPNOTE 4.5.5; Info-ZIP's extended timestamp and its Unix owner IDs), and others that tools write (a Java archive's marker, Apache Commons Compress's alignment padding, WinZip's AES encryption, and an ID nobody registered holding another format's header). bayan-opc reads none of them, and accepts them all.
@@ -630,7 +601,16 @@ fn office_padding_holds_nothing_but_its_signature_its_length_and_zeros() {
 }
 
 #[test]
-fn zip64_information_only_where_its_header_calls_for_it_and_as_it_calls_for_it() {
+fn no_size_offset_or_count_within_the_limits_needs_zip64() {
+    // The check refuses ZIP64 information and ZIP64 end records because no package within its limits needs them: every offset and compressed size is smaller than the package, every uncompressed size at most the entry limit, and the number of entries at most bayan-opc's limit, all below the markers 0xFFFFFFFF of the 32-bit fields and 0xFFFF of the 16-bit counts that send readers to ZIP64 (APPNOTE 4.4.8, 4.4.9, 4.4.16, 4.4.21 to 4.4.24). If a limit ever allows more, the refusal has to be decided again.
+    let limits = Limits::DEFAULT;
+    assert!(u64::try_from(limits.max_package_size).unwrap() < u64::from(u32::MAX));
+    assert!(limits.package.max_entry_size < u64::from(u32::MAX));
+    assert!(limits.package.max_entries < usize::from(u16::MAX));
+}
+
+#[test]
+fn zip64_information_is_refused_wherever_it_stands() {
     let (compressed, uncompressed) = {
         let entries = rich().entries();
         let entry = &entries[1];
@@ -640,32 +620,61 @@ fn zip64_information_only_where_its_header_calls_for_it_and_as_it_calls_for_it()
         )
     };
     let offset = local_offsets(&rich().entries())[1];
-    for bytes in [
-        // In a local header whose sizes hold no marker: bayan-opc reads those and leaves the field unread, while a reader that takes the field's sizes when it finds one reads them; with the entry's own sizes, and with others.
+    // As its headers call for it, with the entry's values, in each arrangement: every field of the central directory header and both sizes of the local header; the central directory's uncompressed size, compressed size, both sizes, offset or disk number alone; the local header's sizes alone; and with Office's padding after the local header's ZIP64 field.
+    let mut packages: Vec<Vec<u8>> = [
+        ([true, true, true, true], true),
+        ([true, false, false, false], false),
+        ([false, true, false, false], false),
+        ([true, true, false, false], false),
+        ([false, false, true, false], false),
+        ([false, false, false, true], false),
+        ([false, false, false, false], true),
+    ]
+    .into_iter()
+    .map(|(central, local)| zip(&with_zip64(central, local)))
+    .collect();
+    let mut entries = with_zip64([false; 4], true);
+    for entry in &mut entries {
+        entry.local_extra.extend_from_slice(&growth_hint(32));
+    }
+    packages.push(zip(&entries));
+    packages.extend([
+        // Before a data descriptor, with the sizes zero (APPNOTE 4.4.4) and the descriptor's sizes 8 bytes wide.
+        with_entry_changed(2, |entry| {
+            entry.flags |= 0x0008;
+            entry.local_sizes = Some((u32::MAX, u32::MAX));
+            entry.local_extra = zip64_field(&[0, 0]);
+            let mut descriptor = entry.crc32.to_le_bytes().to_vec();
+            descriptor.extend_from_slice(&u64::from(entry.compressed_size).to_le_bytes());
+            descriptor.extend_from_slice(&u64::from(entry.uncompressed_size).to_le_bytes());
+            entry.descriptor = Some(descriptor);
+        }),
+        // Empty, in either header.
+        with_entry_changed(1, |entry| entry.extra = zip64_field(&[])),
+        with_entry_changed(1, |entry| entry.local_extra = zip64_field(&[])),
+        // Where no marker calls for it: in a local header, with the entry's own sizes and with others, and in a central directory header, with the entry's values and with another offset.
         with_entry_changed(1, |entry| {
-            entry.local_extra = zip64_field(&[uncompressed, compressed])
+            entry.local_extra = zip64_field(&[uncompressed, compressed]);
         }),
         with_entry_changed(1, |entry| {
-            entry.local_extra = zip64_field(&[uncompressed * 2, compressed * 2])
-        }),
-        // In a central directory header that holds no marker, with the entry's values and with another offset.
-        with_entry_changed(1, |entry| {
-            entry.extra = zip64_field(&[uncompressed, compressed, offset])
+            entry.local_extra = zip64_field(&[uncompressed * 2, compressed * 2]);
         }),
         with_entry_changed(1, |entry| {
-            entry.extra = zip64_field(&[uncompressed, compressed, 0])
+            entry.extra = zip64_field(&[uncompressed, compressed, offset]);
         }),
-        // More values than the markers call for: bayan-opc reads the offset first and leaves the rest unread, while a reader that takes the values at fixed places reads another offset.
+        with_entry_changed(1, |entry| {
+            entry.extra = zip64_field(&[uncompressed, compressed, 0]);
+        }),
+        // More values than the markers call for.
         with_entry_changed(1, |entry| {
             entry.offset = Some(u32::MAX);
             entry.extra = zip64_field(&[offset, 0]);
         }),
-        // A local header with both markers and more than both sizes.
         with_entry_changed(1, |entry| {
             entry.local_sizes = Some((u32::MAX, u32::MAX));
             entry.local_extra = zip64_field(&[uncompressed, compressed, 7]);
         }),
-        // A local header with one marker: bayan-opc reads both sizes from the field, while a reader that takes only the marked one from it reads the field's first value as the compressed size.
+        // A local header with one size marked.
         with_entry_changed(1, |entry| {
             entry.local_sizes = Some((u32::MAX, u32::try_from(uncompressed).unwrap()));
             entry.local_extra = zip64_field(&[uncompressed, compressed]);
@@ -684,9 +693,11 @@ fn zip64_information_only_where_its_header_calls_for_it_and_as_it_calls_for_it()
             descriptor.extend_from_slice(&uncompressed.to_le_bytes());
             entry.descriptor = Some(descriptor);
         }),
-    ] {
+    ]);
+    for bytes in packages {
+        // bayan-opc accepts each of them.
         scan(&bytes, &Limits::DEFAULT).unwrap();
-        assert_refused_only(&bytes, Rejection::ExtraFieldContents);
+        assert_refused_only(&bytes, Rejection::UnacceptedExtraField);
     }
     // Where the two headers give other sizes, bayan-opc refuses the package itself.
     let bytes = with_entry_changed(1, |entry| {

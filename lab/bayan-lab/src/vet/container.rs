@@ -4,7 +4,7 @@
 //!
 //! The walk reads only the fixed fields that it needs, from the structures that bayan-opc has already checked, and compares what it finds with bayan-opc's view: it must reach every entry exactly where bayan-opc found the entry's local header ([`ZipEntry::header_offset`], the offset that the entry's central directory header gives), and that local header must end exactly where bayan-opc found the entry's data ([`ZipEntry::data_offset`]); every entry must be reached once. A local header that no central directory header points to, such as a fake one whose name runs over hidden bytes up to a real entry's data, is never taken for an entry. Where it cannot account for a byte, it refuses the file.
 //!
-//! The extra fields of every local header and every central directory header, which hold any bytes a writer chooses inside the structures that the walk accounts for, are judged by [`extra_fields`]: only Office's padding and ZIP64 information, each in the form its specification gives.
+//! The extra fields of every local header and every central directory header, which hold any bytes a writer chooses inside the structures that the walk accounts for, are judged by [`extra_fields`]: only Office's padding, in a local header and in the form its specification gives.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -144,13 +144,7 @@ fn central_header(
         return None;
     }
     let extra_end = extra_start.checked_add(extra)?;
-    let header = Header::Central {
-        compressed: u32_at(bytes, at, 20)?,
-        uncompressed: u32_at(bytes, at, 24)?,
-        offset: u32_at(bytes, at, 42)?,
-        disk: u16_at(bytes, at, 34)?,
-    };
-    extra_fields::check(bytes.get(extra_start..extra_end)?, header, entry, reasons);
+    extra_fields::check(bytes.get(extra_start..extra_end)?, Header::Central, reasons);
     if comment != 0 {
         reasons.insert(Rejection::ZipFreeFormBytes);
     }
@@ -167,12 +161,7 @@ fn local_extra_fields(
     let name = usize::from(u16_at(bytes, at, 26)?);
     let extra_start = at.checked_add(LOCAL_HEADER_SIZE)?.checked_add(name)?;
     let extra_end = usize::try_from(entry.data_offset()).ok()?;
-    let header = Header::Local {
-        compressed: u32_at(bytes, at, 18)?,
-        uncompressed: u32_at(bytes, at, 22)?,
-        descriptor: u16_at(bytes, at, 6)? & HAS_DATA_DESCRIPTOR != 0,
-    };
-    extra_fields::check(bytes.get(extra_start..extra_end)?, header, entry, reasons);
+    extra_fields::check(bytes.get(extra_start..extra_end)?, Header::Local, reasons);
     Some(())
 }
 

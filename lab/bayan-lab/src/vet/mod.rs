@@ -7,7 +7,7 @@
 //! What it refuses, by rule (each reason is one [`Rejection`], from a fixed list of messages that never quote a document):
 //!
 //! - **Bytes outside the package** ([`container`]): the first local file header must be at offset 0, the entries must follow one another without a gap up to the central directory, the central directory must run without a gap up to the end records, and the end records must end the file. ZIP comments, a central directory signature and ZIP64 extensible data, which hold any bytes and which no `.docx` needs, are refused too.
-//! - **ZIP extra fields** ([`extra_fields`]): in local and central directory headers alike, only Office's padding (in a local header) and ZIP64 information (where a header calls for it), each holding exactly what its specification and its header give; every other kind of extra field, and bytes that form no field, are refused.
+//! - **ZIP extra fields** ([`extra_fields`]): in local and central directory headers alike, only Office's padding, in a local header and holding exactly what its specification gives; every other kind of extra field, ZIP64 information included, which no document within the check's limits needs, and bytes that form no field, are refused.
 //! - **What the scanner refuses**: a file larger than the limit, an OLE compound file, a package that bayan-opc refuses, a template, a macro-enabled document, a main part that is not WordprocessingML, a part that bayan-xml refuses.
 //! - **Parts and relationships** ([`kinds`]): every ZIP entry must be a part (or the content types stream, or a folder), every part must have a content type that the check knows to be inert, and every relationship, in every relationships part, must be internal, of a type that the check knows to be inert, and must name a part; a relationships part may hold nothing but its relationships, because bayan-opc does not read what an extension there holds, and Word, which applies Markup Compatibility first, may find relationships in one. Because Word finds parts by their relationships, not by their content types, a part that the check does not read must begin like a picture of the format that its content type declares, a relationship of a kind that Word reads as XML must lead to a part that the check reads, and a picture relationship must lead to a picture. Macros and VBA, embedded and linked objects, ActiveX controls, altChunk, embedded fonts, digital signatures, add-ins, printer settings, mail-merge data, subdocuments and frames, SVG pictures, metafiles (EMF and WMF), BMP and TIFF pictures and every unknown kind fall here.
 //! - **Markup** ([`markup`]): every XML part is read, and elements that embed or link objects, controls, altChunk, subdocuments, frames, attached templates, transforms for saving, mail-merge settings, schema libraries, macro bindings, embedded fonts, signature lines, online videos, content that Word fills in from custom XML data with more than plain text, content controls with more than one block of properties and blocks of properties outside a content control are refused, as are links to outside addresses written in VML or DrawingML, parts that write a namespace under both its Transitional and its Strict name, and parts that make Word read an element's content in its place (`mc:ProcessContent`).
@@ -69,9 +69,9 @@ pub enum Rejection {
     BytesOutsidePackage,
     /// A ZIP comment, a central directory signature or ZIP64 extensible data.
     ZipFreeFormBytes,
-    /// A ZIP extra field of a kind that the check does not know to be inert, in a local header or a central directory header, or bytes in an extra field that form no field.
+    /// In a local or central directory header, a ZIP extra field other than Office's padding in a local header, ZIP64 information included, or bytes in an extra field that form no field.
     UnacceptedExtraField,
-    /// A ZIP extra field of an accepted kind with other contents than its specification and its header allow.
+    /// Office's padding with other contents than its specification allows.
     ExtraFieldContents,
     /// A ZIP entry that is not a part of the package.
     EntryNotPart,
@@ -247,10 +247,10 @@ impl Rejection {
                 "a ZIP comment, a central directory signature or ZIP64 extensible data: bytes that a .docx never needs"
             }
             Self::UnacceptedExtraField => {
-                "a ZIP extra field of a kind that the check does not know to be inert (it accepts only Office's padding in a local header and ZIP64 information), or bytes in an extra field that form no field"
+                "a ZIP extra field other than Office's padding in a local header, such as ZIP64 information, which no document within the check's limits needs, or bytes in an extra field that form no field"
             }
             Self::ExtraFieldContents => {
-                "a ZIP extra field with other contents than its specification and its header allow: Office's padding with bytes besides its signature, its length and zeros, or ZIP64 information other than exactly the sizes and offset that its header calls for"
+                "Office's padding (a ZIP extra field) with other contents than its specification allows: bytes besides its signature, its length and zeros"
             }
             Self::EntryNotPart => "a ZIP entry that is not a part of the package",
             Self::UnacceptedPart => "a part of a kind that the check does not know to be inert",
