@@ -8,7 +8,7 @@
 //!
 //! It builds the packages of [`PACKAGES`], writes each to a file, and opens each in processes of its own, because peak memory is counted per process: it runs this test program again, as a child process that opens one package and reads its core properties, and reports what that added to the process's peak resident memory (`VmHWM` after, less `VmRSS` before, from Linux's `/proc/self/status`). Each package is opened in the main arena of glibc's memory allocator, which the main thread uses, and in an arena of its own, which the allocator gives every other thread, because the peaks differ by up to about 8 MiB either way; its figure is the larger, as the documentation's are. Every test runs on a thread of its own here (the test harness starts one for each), so the child imitates the main thread by limiting the allocator to its main arena (`MALLOC_ARENA_MAX=1`), and runs with no other environment variable, so that none can change the allocator. Then it prints the table of figures and fails when a figure exceeds the one the documentation gives by more than [`MARGIN_MIB`], when the worst list of entries and the worst metadata add up to more than the bound, or when a package that combines them needs more than their sum, which would mean that the bound's derivation no longer holds. A figure far below its documented one is no failure, but the table shows it, so that the documentation can be lowered.
 //!
-//! [`PACKAGES`] holds the worst cases the documentation names and the packages that combine them: the worst list of entries ([`worst_entries`], 73 MiB), the worst metadata ([`worst_metadata`], 123 MiB), the worst with the core properties part as the last part ([`worst_core_properties`], 122 MiB with the core properties read), both combined with the worst list of entries (up to 182 MiB), and the worst cases of the time when bayan-opc parsed each metadata part into a tree, which CORE-005's last review measured at 149, 144, 207 and 202 MiB and which take about 100, 100, 166 and 163 MiB now. The generators of CORE-005 (posted on bayan-core#17) are ported here as they were; the shapes of CORE-011's review, whose generator was never published, are rebuilt from bayan-core#49's description of them, with names and identifiers written in increasing order (see [`Values::fill`]), which reproduces that review's figures within 1 MiB on the code it measured. Every package is within every default limit and opens; the generators draw their characters from a fixed seed, so every run builds the same bytes.
+//! [`PACKAGES`] holds the worst cases the documentation names and the packages that combine them: the worst list of entries ([`worst_entries`], 73 MiB), the worst metadata ([`worst_metadata`], 125 MiB), the worst with the core properties part as the last part ([`worst_core_properties`], 114 MiB with the core properties read), both combined with the worst list of entries (up to 183 MiB), and the worst cases of the time when bayan-opc parsed each metadata part into a tree, which CORE-005's last review measured at 149, 144, 207 and 202 MiB and which take about 98, 92, 166 and 162 MiB now. The generators of CORE-005 (posted on bayan-core#17) are ported here as they were; the shapes of CORE-011's review, whose generator was never published, are rebuilt from bayan-core#49's description of them, with names and identifiers written in increasing order, which reproduces that review's figures within 1 MiB on the code it measured, and with a line break after every element, which takes about 1.6 MiB more than that review's worst metadata (see [`Values`]). Every package is within every default limit and opens; the generators draw their characters from a fixed seed, so every run builds the same bytes.
 //!
 //! Run it after every change to the XML reading of the metadata parts, to what the models or the list of entries keep, or to the limits that bound them (`keeps_the_defaults_the_memory_bound_was_measured_with` in `src/limits.rs` fails when one of those defaults changes), and in the monthly dependency session after updating miniz_oxide or the toolchain. It is not part of the gate: it needs Linux and a release build, takes about half a minute once built, and measures what the memory allocator and the machine also decide, within about 1 MiB from one run to the next. If its figures change for a reason that is understood, update the documentation and [`PACKAGES`] together; the test `compares_with_the_figures_of_the_crate_documentation` fails until they agree.
 //!
@@ -45,7 +45,7 @@ const STATUS: &str = "/proc/self/status";
 const BOUND_MIB: u64 = 256;
 
 /// What the two worst cases add up to, in MiB, as the crate documentation gives it.
-const WORST_SUM_MIB: u64 = 196;
+const WORST_SUM_MIB: u64 = 198;
 
 /// How far a figure may lie above the documented one, in MiB, before the test fails: a figure varies by about 1 MiB from one run, build or machine to the next (`src/lib.rs`), and the acceptance criterion of bayan-core#29 asks for the documented figures within 2 MiB.
 const MARGIN_MIB: u64 = 2;
@@ -103,56 +103,56 @@ const PACKAGES: [Measured; 9] = [
     Measured {
         name: "worst metadata",
         origin: "v1",
-        documented: 123,
+        documented: 125,
         role: Role::WorstMetadata,
         build: worst_metadata,
     },
     Measured {
         name: "worst core properties",
         origin: "v4",
-        documented: 122,
+        documented: 114,
         role: Role::WorstCoreProperties,
         build: worst_core_properties,
     },
     Measured {
         name: "entries + metadata",
         origin: "x-v1",
-        documented: 182,
+        documented: 183,
         role: Role::Combination,
         build: worst_entries_with_worst_metadata,
     },
     Measured {
         name: "entries + core properties",
         origin: "x-v4",
-        documented: 182,
+        documented: 183,
         role: Role::Combination,
         build: worst_entries_with_worst_core_properties,
     },
     Measured {
         name: "tree's metadata",
         origin: "m2",
-        documented: 100,
+        documented: 98,
         role: Role::Shape,
         build: tree_metadata,
     },
     Measured {
         name: "tree's core properties",
         origin: "c2",
-        documented: 100,
+        documented: 92,
         role: Role::Shape,
         build: tree_core_properties,
     },
     Measured {
         name: "entries + tree's metadata",
         origin: "w5",
-        documented: 182,
+        documented: 183,
         role: Role::Combination,
         build: worst_entries_with_tree_metadata,
     },
     Measured {
         name: "entries + tree's core properties",
         origin: "c5 (orphans)",
-        documented: 182,
+        documented: 183,
         role: Role::Combination,
         build: worst_entries_with_tree_core_properties,
     },
@@ -608,7 +608,7 @@ fn cjk_counter(counter: usize) -> String {
         .collect()
 }
 
-/// A metadata part whose values the models keep several times: the content types stream with the longest part names, or a relationships part with the longest identifiers (CORE-011's review: the shapes of `v1`, rebuilt from bayan-core#49's description).
+/// A metadata part whose values the models keep several times: the content types stream with the longest part names, or a relationships part with the longest identifiers (CORE-011's review: the shapes of `v1`, rebuilt from bayan-core#49's description, and heavier). Every element is followed by a line break, a run of white space that the model keeps as an item of its own between its entries: two bytes of the part and one node, for more memory than any other two bytes of these parts take (without them, these shapes take about 1.6 MiB less, the figures of CORE-011's review).
 struct Values {
     /// The part's start: the declaration of UTF-16 and the root's start tag.
     head: String,
@@ -623,33 +623,33 @@ struct Values {
 }
 
 impl Values {
-    /// Overrides that name parts with the longest names allowed, a slash and 341 CJK characters: 1,024 bytes in memory, three a character where the file takes two, and kept four or five times by the model. Three nodes each.
+    /// Overrides that name parts with the longest names allowed, a slash and 341 CJK characters: 1,024 bytes in memory, three a character where the file takes two, and kept four or five times by the model. Four nodes each, with the line break after it.
     fn part_names() -> Self {
         Self {
             head: format!("{UTF16}<Types xmlns=\"{CONTENT_TYPES}\">"),
             tail: "</Types>",
             element: |name, spaces| {
-                format!("<Override PartName=\"/{name}\" ContentType=\"a/b\"{spaces}/>")
+                format!("<Override PartName=\"/{name}\" ContentType=\"a/b\"{spaces}/>\n")
             },
             characters: (longest_name() - 1) / 3,
-            nodes: 3,
+            nodes: 4,
         }
     }
 
-    /// Relationships whose identifiers are as long as an XML name may be, 85 CJK characters: 255 bytes in memory, kept three times by the model. Four nodes each.
+    /// Relationships whose identifiers are as long as an XML name may be, 85 CJK characters: 255 bytes in memory, kept three times by the model. Five nodes each, with the line break after it.
     fn identifiers() -> Self {
         Self {
             head: format!("{UTF16}<Relationships xmlns=\"{RELATIONSHIPS}\">"),
             tail: "</Relationships>",
             element: |id, spaces| {
-                format!("<Relationship Id=\"{id}\" Type=\"t\" Target=\"x\"{spaces}/>")
+                format!("<Relationship Id=\"{id}\" Type=\"t\" Target=\"x\"{spaces}/>\n")
             },
             characters: Limits::default().max_xml_name_length / 3,
-            nodes: 4,
+            nodes: 5,
         }
     }
 
-    /// The part in UTF-16, which fills `size` bytes, or one byte less if `size` is odd, within the nodes left: as many elements as fit, the last one with the spaces that fill the rest before its end. Every value begins with a counter, [`cjk_counter`], so that the values are distinct and grow in the order they are written, which is the order in which the model's ordered map receives them: a map filled in order keeps its nodes about half full, which takes the most memory (with values in a random order, the shapes of CORE-011's review take about 2 MiB less).
+    /// The part in UTF-16, which fills `size` bytes, or one byte less if `size` is odd, within the nodes left: as many elements as fit, the last one with the spaces that fill the rest before its end. Every value begins with a counter, [`cjk_counter`], so that the values are distinct and grow in the order they are written, which is the order in which the model's ordered map receives them: a map filled in order keeps its nodes about half full, which takes the most memory (with values in a random order, these shapes take about 2 MiB less).
     fn fill(&self, random: &mut Random, size: usize, budgets: &mut Budgets) -> Vec<u8> {
         let full = utf16_size(&(self.element)(&"中".repeat(self.characters), ""));
         let mut room = size - 2 - utf16_size(&self.head) - utf16_size(self.tail);
@@ -698,7 +698,7 @@ fn core_relationship(budgets: &mut Budgets) -> Vec<u8> {
     bytes
 }
 
-/// The worst metadata (CORE-011's review: `v1`): a content types stream of 8 MiB with the longest CJK part names in UTF-16, then a relationships part with the longest CJK identifiers in UTF-16 that fills the rest of the size budget, both stored. The models keep both several times, so this is the most memory that stays in memory per byte of metadata. The documentation gives 123 MiB.
+/// The worst metadata (CORE-011's review: `v1`): a content types stream of 8 MiB with the longest CJK part names in UTF-16, then a relationships part with the longest CJK identifiers in UTF-16 that fills the rest of the size budget, both stored. The models keep both several times, so this is the most memory that stays in memory per byte of metadata, and a line break after every element, which the models keep too, adds to it. The documentation gives 125 MiB.
 fn worst_metadata() -> Vec<u8> {
     let mut random = Random::new();
     let mut budgets = Budgets::full();
@@ -713,7 +713,7 @@ fn worst_metadata() -> Vec<u8> {
     zip.finish().unwrap()
 }
 
-/// The worst with the core properties part as the last part (CORE-011's review: `v4`): the same content types stream, the core properties relationship, then the core properties part with what is left of the size budget, one title in UTF-16 that begins with a character reference, all stored. The documentation gives 122 MiB with the core properties read.
+/// The worst with the core properties part as the last part (CORE-011's review: `v4`): the same content types stream, the core properties relationship, then the core properties part with what is left of the size budget, one title in UTF-16 that begins with a character reference, all stored. The documentation gives 114 MiB with the core properties read (122 MiB before bayan-core#61 made bayan-xml set aside less memory for a part in UTF-16).
 fn worst_core_properties() -> Vec<u8> {
     let mut random = Random::new();
     let mut budgets = Budgets::full();
@@ -729,7 +729,7 @@ fn worst_core_properties() -> Vec<u8> {
     zip.finish().unwrap()
 }
 
-/// The worst list of entries with the worst metadata (CORE-011's review: `x-v1`): 9,998 empty relationships parts whose source parts do not exist, with the longest CJK names, then the stream and the relationships of [`worst_metadata`] in what they left of the budgets, the relationships part last. The documentation gives up to 182 MiB for the combinations.
+/// The worst list of entries with the worst metadata (CORE-011's review: `x-v1`): 9,998 empty relationships parts whose source parts do not exist, with the longest CJK names, then the stream and the relationships of [`worst_metadata`] in what they left of the budgets, the relationships part last. The documentation gives up to 183 MiB for the combinations.
 fn worst_entries_with_worst_metadata() -> Vec<u8> {
     let mut random = Random::new();
     let mut budgets = Budgets::full();
@@ -747,7 +747,7 @@ fn worst_entries_with_worst_metadata() -> Vec<u8> {
     zip.finish().unwrap()
 }
 
-/// The worst list of entries with the worst core properties (CORE-011's review: `x-v4`): 9,997 empty relationships parts whose source parts do not exist, with the longest CJK names, then the metadata of [`worst_core_properties`] in what they left of the budgets. The documentation gives up to 182 MiB for the combinations.
+/// The worst list of entries with the worst core properties (CORE-011's review: `x-v4`): 9,997 empty relationships parts whose source parts do not exist, with the longest CJK names, then the metadata of [`worst_core_properties`] in what they left of the budgets. The documentation gives up to 183 MiB for the combinations.
 fn worst_entries_with_worst_core_properties() -> Vec<u8> {
     let mut random = Random::new();
     let mut budgets = Budgets::full();
@@ -876,7 +876,7 @@ fn document(
 /// What CORE-005's search left of the size budget, in bytes, and of the node budget, so that its parts stay within them.
 const SLACK: (usize, usize) = (64 << 10, 16);
 
-/// CORE-005's worst metadata while parts were parsed into trees (its search's `m2`, 149 MiB then): the heaviest stream, then a relationships part with an empty extension element for every node left and a CJK target in UTF-16 with the bytes left, both stored. The documentation gives about 100 MiB now.
+/// CORE-005's worst metadata while parts were parsed into trees (its search's `m2`, 149 MiB then): the heaviest stream, then a relationships part with an empty extension element for every node left and a CJK target in UTF-16 with the bytes left, both stored. The documentation gives 98 MiB now.
 fn tree_metadata() -> Vec<u8> {
     let limits = Limits::default();
     let mut random = Random::new();
@@ -900,7 +900,7 @@ fn tree_metadata() -> Vec<u8> {
     zip.finish().unwrap()
 }
 
-/// CORE-005's worst with the core properties part as the last part while parts were parsed into trees (its search's `c2`, 144 MiB then): the heaviest stream, the core properties relationship in UTF-16, then a core properties part with a CJK title in UTF-16 with the bytes left and an empty extension element for every node left, all stored. The documentation gives about 100 MiB now, with the core properties read.
+/// CORE-005's worst with the core properties part as the last part while parts were parsed into trees (its search's `c2`, 144 MiB then): the heaviest stream, the core properties relationship in UTF-16, then a core properties part with a CJK title in UTF-16 with the bytes left and an empty extension element for every node left, all stored. The documentation gives 92 MiB now, with the core properties read.
 fn tree_core_properties() -> Vec<u8> {
     let limits = Limits::default();
     let mut random = Random::new();
@@ -1000,7 +1000,7 @@ fn last_core_properties(random: &mut Random, budgets: &mut Budgets, elements: us
     bytes
 }
 
-/// The worst list of entries with CORE-005's worst metadata (its last review's `w5`, 207 MiB then): the content types stream of that review, 9,997 empty relationships parts whose source parts do not exist, with the longest CJK names, then a part and its relationships part, last, with one long CJK target and an empty extension element for every node left, all deflated. The documentation gives up to 182 MiB for the combinations.
+/// The worst list of entries with CORE-005's worst metadata (its last review's `w5`, 207 MiB then): the content types stream of that review, 9,997 empty relationships parts whose source parts do not exist, with the longest CJK names, then a part and its relationships part, last, with one long CJK target and an empty extension element for every node left, all deflated. The documentation gives up to 183 MiB for the combinations.
 fn worst_entries_with_tree_metadata() -> Vec<u8> {
     let mut random = Random::new();
     let mut budgets = Budgets::full();
@@ -1017,7 +1017,7 @@ fn worst_entries_with_tree_metadata() -> Vec<u8> {
     zip.finish().unwrap()
 }
 
-/// The worst list of entries with CORE-005's worst core properties (its last review's `c5`, 202 MiB then): the same content types stream and entries, the core properties relationship, then a core properties part with one long CJK title and an empty extension element for every node left, all deflated. The documentation gives up to 182 MiB for the combinations.
+/// The worst list of entries with CORE-005's worst core properties (its last review's `c5`, 202 MiB then): the same content types stream and entries, the core properties relationship, then a core properties part with one long CJK title and an empty extension element for every node left, all deflated. The documentation gives up to 183 MiB for the combinations.
 fn worst_entries_with_tree_core_properties() -> Vec<u8> {
     let mut random = Random::new();
     let mut budgets = Budgets::full();
