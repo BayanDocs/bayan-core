@@ -283,7 +283,7 @@ def synthetic_vetting_parts() -> List[bytes]:
 
 
 def container_variants() -> List[bytes]:
-    """Whole packages for the safety check's container rules (LAB-002), written field by field from the smallest of the documents with valid checksums, so that mutation starts from structures that bayan-opc accepts and the check refuses: bytes in front of the first entry (beginning with PK, so that lab_scan takes the input as a package), bytes between the first entry and the second, a fake local header whose name runs over hidden bytes up to the first entry's data, data descriptors with their signature, and comments; and one that the check accepts, with ZIP64 information in every header, so that mutation reaches the rule for ZIP extra fields with it (the documents bring Office's padding and extra fields of other kinds)."""
+    """Whole packages for the safety check's container rules (LAB-002), written field by field from the smallest of the documents with valid checksums, so that mutation starts from structures that bayan-opc accepts and the check refuses: bytes in front of the first entry (beginning with PK, so that lab_scan takes the input as a package), bytes between the first entry and the second, a fake local header whose name runs over hidden bytes up to the first entry's data, data descriptors with their signature, and comments; and one with ZIP64 information in every header and ZIP64 end records, which the check refuses too, so that mutation reaches its rules for ZIP extra fields and ZIP64 end records with it (the documents bring Office's padding and extra fields of other kinds)."""
     document = min(sorted(DOCUMENTS.glob("*.docx")), key=lambda path: path.stat().st_size)
     # A test file of this repository, not hostile input.
     with zipfile.ZipFile(document) as archive:
@@ -298,7 +298,7 @@ def container_variants() -> List[bytes]:
             crc = zlib.crc32(data)
             flags = 0x0008 if descriptors else 0
             offset = len(out)
-            # With zip64, the local header's sizes and the central directory header's offset hold the marker, and their ZIP64 information the values (APPNOTE 4.5.3).
+            # With zip64, the local header's sizes and the central directory header's offset hold the marker, and their ZIP64 information the values (APPNOTE 4.5.3), which the check refuses.
             local_sizes = (0xFFFFFFFF, 0xFFFFFFFF) if zip64 else (len(stored), len(data))
             local_extra = struct.pack("<HHQQ", 1, 16, len(data), len(stored)) if zip64 else b""
             out += struct.pack("<IHHHHHIIIHH", 0x04034B50, 20, flags, 8, 0, 0x21, crc, *local_sizes, len(name), len(local_extra)) + name + local_extra + stored
@@ -311,7 +311,14 @@ def container_variants() -> List[bytes]:
             central += struct.pack("<IHHHHHHIIIHHHHHII", 0x02014B50, 20, 20, flags, 8, 0, 0x21, crc, len(stored), len(data), len(name), len(central_extra), len(note), 0, 0, 0, 0xFFFFFFFF if zip64 else offset) + name + central_extra + note
         directory = len(out)
         out += central
-        out += struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, len(members), len(members), len(central), directory, len(comment)) + comment
+        if zip64:
+            # A ZIP64 end record and its locator (APPNOTE 4.3.14 and 4.3.15), and the markers in the end record that send readers to them.
+            record = len(out)
+            out += struct.pack("<IQHHIIQQQQ", 0x06064B50, 44, 45, 45, 0, 0, len(members), len(members), len(central), directory)
+            out += struct.pack("<IIQI", 0x07064B50, 0, record, 1)
+            out += struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, 0xFFFF, 0xFFFF, 0xFFFFFFFF, 0xFFFFFFFF, len(comment)) + comment
+        else:
+            out += struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, len(members), len(members), len(central), directory, len(comment)) + comment
         return bytes(out)
 
     first_name = members[0][0]
