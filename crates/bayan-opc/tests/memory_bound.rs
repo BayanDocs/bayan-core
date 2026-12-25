@@ -1,0 +1,1036 @@
+//! bayan-opc's memory bound, measured again on request (CORE-005's follow-up 9, [bayan-core#29]).
+//!
+//! The crate documentation ("Limits" in `src/lib.rs`) bounds what opening a package and reading its core properties take with the default limits, at most about 256 MiB on top of the package's own bytes, and derives the bound from measurements: the sum of two worst cases that separate limits govern, the worst list of entries and the worst metadata, each measured on its own. A change to the XML reading, to what the models or the list of entries keep, or to the limits can change those figures, and nothing in `cargo xtask verify` measures memory, so this test measures them again with one command, on 64-bit Linux, in a release build:
+//!
+//! ```text
+//! cargo test -p bayan-opc --release --test memory_bound -- --ignored --nocapture
+//! ```
+//!
+//! It builds the packages of [`PACKAGES`], writes each to a file, and opens each in processes of its own, because peak memory is counted per process: it runs this test program again, as a child process that opens one package and reads its core properties, and reports what that added to the process's peak resident memory (`VmHWM` after, less `VmRSS` before, from Linux's `/proc/self/status`). Each package is opened in the main arena of glibc's memory allocator, which the main thread uses, and in an arena of its own, which the allocator gives every other thread, because the peaks differ by up to about 8 MiB either way; its figure is the larger, as the documentation's are. Every test runs on a thread of its own here (the test harness starts one for each), so the child imitates the main thread by limiting the allocator to its main arena (`MALLOC_ARENA_MAX=1`), and runs with no other environment variable, so that none can change the allocator. Then it prints the table of figures and fails when a figure exceeds the one the documentation gives by more than [`MARGIN_MIB`], when the worst list of entries and the worst metadata add up to more than the bound, or when a package that combines them needs more than their sum, which would mean that the bound's derivation no longer holds. A figure far below its documented one is no failure, but the table shows it, so that the documentation can be lowered.
+//!
+//! [`PACKAGES`] holds the worst cases the documentation names and the packages that combine them: the worst list of entries ([`worst_entries`], 73 MiB), the worst metadata ([`worst_metadata`], 123 MiB), the worst with the core properties part as the last part ([`worst_core_properties`], 122 MiB with the core properties read), both combined with the worst list of entries (up to 182 MiB), and the worst cases of the time when bayan-opc parsed each metadata part into a tree, which CORE-005's last review measured at 149, 144, 207 and 202 MiB and which take about 100, 100, 166 and 163 MiB now. The generators of CORE-005 (posted on bayan-core#17) are ported here as they were; the shapes of CORE-011's review, whose generator was never published, are rebuilt from bayan-core#49's description of them, with names and identifiers written in increasing order (see [`Values::fill`]), which reproduces that review's figures within 1 MiB on the code it measured. Every package is within every default limit and opens; the generators draw their characters from a fixed seed, so every run builds the same bytes.
+//!
+//! Run it after every change to the XML reading of the metadata parts, to what the models or the list of entries keep, or to the limits that bound them (`keeps_the_defaults_the_memory_bound_was_measured_with` in `src/limits.rs` fails when one of those defaults changes), and in the monthly dependency session after updating miniz_oxide or the toolchain. It is not part of the gate: it needs Linux and a release build, takes about half a minute once built, and measures what the memory allocator and the machine also decide, within about 1 MiB from one run to the next. If its figures change for a reason that is understood, update the documentation and [`PACKAGES`] together; the test `compares_with_the_figures_of_the_crate_documentation` fails until they agree.
+//!
+//! [bayan-core#29]: https://github.com/BayanDocs/bayan-core/issues/29
+
+#![cfg(test)]
+// Host only: the measurement reads Linux's `/proc/self/status`, writes files and starts processes, none of which a test in WebAssembly can do.
+#![cfg(not(target_arch = "wasm32"))]
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use bayan_opc::zip::ZipWriter;
+use bayan_opc::{Limits, Package};
+
+/// The command that measures the bound, as the crate documentation gives it.
+const COMMAND: &str =
+    "cargo test -p bayan-opc --release --test memory_bound -- --ignored --nocapture";
+
+/// The name of the test that measures, which every child process runs again.
+const TEST: &str = "opening_a_package_stays_within_the_memory_bound";
+
+/// The environment variable that gives a child process the file of the package to open.
+const PACKAGE: &str = "BAYAN_OPC_MEMORY_PACKAGE";
+
+/// What a child process prints before its two figures, in KiB: what opening the package added to its peak resident memory, and what opening and reading the core properties added.
+const RESULT: &str = "bayan-opc memory, in KiB:";
+
+/// Where Linux describes the process that reads it, its peak resident memory (`VmHWM`) and its resident memory now (`VmRSS`) among the rest.
+const STATUS: &str = "/proc/self/status";
+
+/// The bound the crate documentation states, in MiB: what opening a package and reading its core properties take at most.
+const BOUND_MIB: u64 = 256;
+
+/// What the two worst cases add up to, in MiB, as the crate documentation gives it.
+const WORST_SUM_MIB: u64 = 196;
+
+/// How far a figure may lie above the documented one, in MiB, before the test fails: a figure varies by about 1 MiB from one run, build or machine to the next (`src/lib.rs`), and the acceptance criterion of bayan-core#29 asks for the documented figures within 2 MiB.
+const MARGIN_MIB: u64 = 2;
+
+/// How many times each package is opened in each arena; its figure is the largest.
+const RUNS: usize = 2;
+
+/// The two places where the child process opens a package, whose peaks differ by up to about 8 MiB.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Arena {
+    /// The main arena of glibc's allocator, which the main thread uses: the child runs with `MALLOC_ARENA_MAX=1`, so that its test thread uses it too.
+    Main,
+    /// An arena of its own, which the allocator gives every thread but the main one: the child's test thread, with the allocator's defaults.
+    Own,
+}
+
+/// Which share of the bound a package's figure is part of.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    /// The worst list of entries, one of the two worst cases whose sum is the bound's derivation.
+    WorstEntries,
+    /// The worst metadata, the other worst case.
+    WorstMetadata,
+    /// The worst metadata with the core properties part as the last part, the other worst case when it takes more than [`Role::WorstMetadata`].
+    WorstCoreProperties,
+    /// A package that combines the worst list of entries with metadata: it may need at most the two worst cases together.
+    Combination,
+    /// Another shape, with a figure of its own.
+    Shape,
+}
+
+/// A package that the test builds and measures.
+struct Measured {
+    /// A short name for the table.
+    name: &'static str,
+    /// The name of its shape in the tables of bayan-core#17 and bayan-core#49, which measured it before.
+    origin: &'static str,
+    /// The figure the crate documentation gives for it, in MiB, with its core properties read: for a combination, the most that any combination needed.
+    documented: u64,
+    /// Which share of the bound its figure is part of.
+    role: Role,
+    /// Builds its bytes.
+    build: fn() -> Vec<u8>,
+}
+
+/// The packages the test measures, with the figures of the crate documentation.
+const PACKAGES: [Measured; 9] = [
+    Measured {
+        name: "worst entries",
+        origin: "orphans",
+        documented: 73,
+        role: Role::WorstEntries,
+        build: worst_entries,
+    },
+    Measured {
+        name: "worst metadata",
+        origin: "v1",
+        documented: 123,
+        role: Role::WorstMetadata,
+        build: worst_metadata,
+    },
+    Measured {
+        name: "worst core properties",
+        origin: "v4",
+        documented: 122,
+        role: Role::WorstCoreProperties,
+        build: worst_core_properties,
+    },
+    Measured {
+        name: "entries + metadata",
+        origin: "x-v1",
+        documented: 182,
+        role: Role::Combination,
+        build: worst_entries_with_worst_metadata,
+    },
+    Measured {
+        name: "entries + core properties",
+        origin: "x-v4",
+        documented: 182,
+        role: Role::Combination,
+        build: worst_entries_with_worst_core_properties,
+    },
+    Measured {
+        name: "tree's metadata",
+        origin: "m2",
+        documented: 100,
+        role: Role::Shape,
+        build: tree_metadata,
+    },
+    Measured {
+        name: "tree's core properties",
+        origin: "c2",
+        documented: 100,
+        role: Role::Shape,
+        build: tree_core_properties,
+    },
+    Measured {
+        name: "entries + tree's metadata",
+        origin: "w5",
+        documented: 182,
+        role: Role::Combination,
+        build: worst_entries_with_tree_metadata,
+    },
+    Measured {
+        name: "entries + tree's core properties",
+        origin: "c5 (orphans)",
+        documented: 182,
+        role: Role::Combination,
+        build: worst_entries_with_tree_core_properties,
+    },
+];
+
+/// Measures every package of [`PACKAGES`] and compares its figure with the documented one; run as a child process, with [`PACKAGE`] set, opens that one package and reports.
+#[test]
+#[ignore = "measures the memory bound on request, on 64-bit Linux in a release build: cargo test -p bayan-opc --release --test memory_bound -- --ignored --nocapture"]
+fn opening_a_package_stays_within_the_memory_bound() {
+    if let Some(package) = std::env::var_os(PACKAGE) {
+        open_and_report(Path::new(&package));
+        return;
+    }
+    check_the_system();
+    let mut rows = Vec::new();
+    for package in &PACKAGES {
+        println!("measuring {} ({})", package.name, package.origin);
+        rows.push(Row::measure(package));
+    }
+    let worst_entries = largest(&rows, |role| role == Role::WorstEntries);
+    let worst_metadata = largest(&rows, |role| {
+        matches!(role, Role::WorstMetadata | Role::WorstCoreProperties)
+    });
+    let worst_sum = worst_entries + worst_metadata;
+    println!("\n{}", table(&rows, worst_sum));
+    let mut failures = Vec::new();
+    for row in &rows {
+        if row.figure() > mib(row.package.documented + MARGIN_MIB) {
+            failures.push(format!(
+                "{} took {} MiB, more than the documented {} MiB and the margin of {MARGIN_MIB} MiB",
+                row.package.name,
+                tenths(row.figure()),
+                row.package.documented
+            ));
+        }
+        if row.package.role == Role::Combination && row.figure() > worst_sum {
+            failures.push(format!(
+                "{} took {} MiB, more than the two worst cases together ({} MiB): the bound's derivation no longer holds",
+                row.package.name,
+                tenths(row.figure()),
+                tenths(worst_sum)
+            ));
+        }
+    }
+    if worst_sum > mib(BOUND_MIB) {
+        failures.push(format!(
+            "the two worst cases add up to {} MiB, more than the bound of {BOUND_MIB} MiB",
+            tenths(worst_sum)
+        ));
+    }
+    assert!(
+        failures.is_empty(),
+        "the memory bound no longer holds as documented in src/lib.rs (\"Limits\"):\n{}",
+        failures.join("\n")
+    );
+}
+
+/// The figures that the measurement compares with are the crate documentation's, and the documentation names the command that runs it.
+#[test]
+fn compares_with_the_figures_of_the_crate_documentation() {
+    let documentation = include_str!("../src/lib.rs");
+    assert!(
+        documentation.contains(COMMAND),
+        "src/lib.rs names the command `{COMMAND}`"
+    );
+    for figure in PACKAGES
+        .iter()
+        .map(|package| package.documented)
+        .chain([WORST_SUM_MIB, BOUND_MIB])
+    {
+        assert!(
+            documentation.contains(&format!(" {figure} MiB")),
+            "src/lib.rs gives no figure of {figure} MiB, which tests/memory_bound.rs compares with"
+        );
+    }
+}
+
+/// Fails, saying why, unless the measurement can run here and give figures comparable with the documented ones: in a release build, on a 64-bit system that has `/proc/self/status`, which is Linux.
+fn check_the_system() {
+    if cfg!(debug_assertions) {
+        panic!("the documented figures were measured in a release build; run `{COMMAND}`");
+    }
+    assert_eq!(
+        usize::BITS,
+        64,
+        "the documented figures were measured on 64-bit Linux"
+    );
+    let status = std::fs::read_to_string(STATUS).unwrap_or_default();
+    assert!(
+        field(&status, "VmHWM:").is_some() && field(&status, "VmRSS:").is_some(),
+        "this measurement needs Linux: it reads each process's peak memory from {STATUS}, which this system does not have"
+    );
+}
+
+/// A field of `/proc/self/status`, in KiB.
+fn field(status: &str, name: &str) -> Option<u64> {
+    let line = status.lines().find(|line| line.starts_with(name))?;
+    line.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// A field of this process's `/proc/self/status`, in KiB.
+fn status(name: &str) -> u64 {
+    let status = std::fs::read_to_string(STATUS).unwrap();
+    field(&status, name).unwrap()
+}
+
+/// In a child process: opens the package in `file` with the default limits, reads its core properties, and prints what each added to the process's peak resident memory.
+fn open_and_report(file: &Path) {
+    let bytes = std::fs::read(file).unwrap();
+    let before = status("VmRSS:");
+    let opened = Package::open(&bytes, &Limits::default());
+    let after_opening = status("VmHWM:");
+    let package = opened.unwrap_or_else(|error| panic!("the package was refused: {error}"));
+    let properties = package.core_properties();
+    let after_reading = status("VmHWM:");
+    let properties =
+        properties.unwrap_or_else(|error| panic!("its core properties were refused: {error}"));
+    std::hint::black_box((&package, &properties));
+    println!(
+        "\n{RESULT} {} {}",
+        after_opening - before,
+        after_reading - before
+    );
+}
+
+/// A package's file, removed when it is dropped.
+struct PackageFile(PathBuf);
+
+impl PackageFile {
+    /// Writes `bytes` to a file of their own in the folder that Cargo gives integration tests for such files, inside the build folder.
+    fn write(name: &str, bytes: &[u8]) -> Self {
+        let file = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+            "bayan-opc-memory-{}-{}.zip",
+            std::process::id(),
+            name.replace(|character: char| !character.is_ascii_alphanumeric(), "-")
+        ));
+        std::fs::write(&file, bytes).unwrap();
+        Self(file)
+    }
+}
+
+impl Drop for PackageFile {
+    fn drop(&mut self) {
+        let _ignored = std::fs::remove_file(&self.0);
+    }
+}
+
+/// What a package took, in KiB.
+#[derive(Clone, Copy, Default)]
+struct Figures {
+    /// What opening it added to the peak.
+    opening: u64,
+    /// What opening it and reading its core properties added.
+    reading: u64,
+}
+
+impl Figures {
+    /// The larger of each figure.
+    fn max(self, other: Self) -> Self {
+        Self {
+            opening: self.opening.max(other.opening),
+            reading: self.reading.max(other.reading),
+        }
+    }
+}
+
+/// A package and its figures.
+struct Row {
+    /// The package.
+    package: &'static Measured,
+    /// The largest figures in the main arena.
+    main: Figures,
+    /// The largest figures in an arena of its own.
+    own: Figures,
+}
+
+impl Row {
+    /// Builds `package`, and opens it [`RUNS`] times in each arena, each time in a child process.
+    fn measure(package: &'static Measured) -> Self {
+        let file = PackageFile::write(package.name, &(package.build)());
+        let mut row = Self {
+            package,
+            main: Figures::default(),
+            own: Figures::default(),
+        };
+        for _ in 0..RUNS {
+            row.main = row.main.max(open_in_a_child(&file.0, Arena::Main));
+            row.own = row.own.max(open_in_a_child(&file.0, Arena::Own));
+        }
+        row
+    }
+
+    /// Its figure, in KiB: the most that opening it and reading its core properties added, in either arena.
+    fn figure(&self) -> u64 {
+        self.main.reading.max(self.own.reading)
+    }
+}
+
+/// Runs this test program again, as a child process that opens the package in `file` in `arena`, and returns what it reported.
+fn open_in_a_child(file: &Path, arena: Arena) -> Figures {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args([
+            "--exact",
+            TEST,
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env_clear()
+        .env(PACKAGE, file);
+    if arena == Arena::Main {
+        command.env("MALLOC_ARENA_MAX", "1");
+    }
+    let output = command.output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let reported = stdout.lines().find_map(|line| {
+        let (_, figures) = line.split_once(RESULT)?;
+        let mut figures = figures.split_whitespace().map(str::parse::<u64>);
+        Some(Figures {
+            opening: figures.next()?.ok()?,
+            reading: figures.next()?.ok()?,
+        })
+    });
+    match reported {
+        Some(figures) if output.status.success() => figures,
+        _ => panic!(
+            "the child process that opened the package failed ({}):\n{stdout}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        ),
+    }
+}
+
+/// The largest figure, in KiB, of the rows whose role `pick` chooses.
+fn largest(rows: &[Row], pick: impl Fn(Role) -> bool) -> u64 {
+    rows.iter()
+        .filter(|row| pick(row.package.role))
+        .map(Row::figure)
+        .max()
+        .unwrap_or_default()
+}
+
+/// `value` MiB in KiB.
+fn mib(value: u64) -> u64 {
+    value * 1024
+}
+
+/// `kib` in MiB, rounded to a tenth, as text.
+fn tenths(kib: u64) -> String {
+    let tenths = (kib * 10 + 512) / 1024;
+    format!("{}.{}", tenths / 10, tenths % 10)
+}
+
+/// The difference of `kib` from `documented` MiB, in MiB, as text with its sign.
+fn difference(kib: u64, documented: u64) -> String {
+    let documented = mib(documented);
+    if kib >= documented {
+        format!("+{}", tenths(kib - documented))
+    } else {
+        format!("-{}", tenths(documented - kib))
+    }
+}
+
+/// The table of figures, in MiB.
+fn table(rows: &[Row], worst_sum: u64) -> String {
+    let mut text = String::new();
+    let _ = writeln!(
+        text,
+        "What opening each package added to the peak resident memory, and opening it and reading its core properties, in MiB: the most of {RUNS} runs in the main arena and {RUNS} in an arena of its own, each in a process of its own. Its figure is the larger, compared with the one documented in src/lib.rs (\"Limits\"); for a combination, the documented figure is the most that any combination needed."
+    );
+    let _ = writeln!(
+        text,
+        "\n| Package | bayan-core#17, #49 | Main arena | Own arena | Figure | Documented | Difference |"
+    );
+    let _ = writeln!(text, "|---|---|---:|---:|---:|---:|---:|");
+    for row in rows {
+        let _ = writeln!(
+            text,
+            "| {} | {} | {} ({}) | {} ({}) | {} | {} | {} |",
+            row.package.name,
+            row.package.origin,
+            tenths(row.main.opening),
+            tenths(row.main.reading),
+            tenths(row.own.opening),
+            tenths(row.own.reading),
+            tenths(row.figure()),
+            row.package.documented,
+            difference(row.figure(), row.package.documented)
+        );
+    }
+    let _ = write!(
+        text,
+        "\nThe worst list of entries and the worst metadata add up to {} MiB (documented: {WORST_SUM_MIB} MiB); the bound is about {BOUND_MIB} MiB.",
+        tenths(worst_sum)
+    );
+    text
+}
+
+// The packages. The shapes of CORE-005 are ported from the scratch generators posted on bayan-core#17 (`zz_combo_mem.rs` and the reviewer's `zz_orphans.rs`); the shapes of CORE-011's review are rebuilt from bayan-core#49's description. Each comment says which.
+
+/// The namespace of the content types stream.
+const CONTENT_TYPES: &str = "http://schemas.openxmlformats.org/package/2006/content-types";
+
+/// The namespace of relationships parts.
+const RELATIONSHIPS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
+
+/// The namespace of the core properties part.
+const CORE_PROPERTIES: &str =
+    "http://schemas.openxmlformats.org/package/2006/metadata/core-properties";
+
+/// The namespace of the Dublin Core properties, the title among them.
+const DUBLIN_CORE: &str = "http://purl.org/dc/elements/1.1/";
+
+/// The relationship from the package to its core properties part, `/core.xml`.
+const CORE_RELATIONSHIP: &str = "<Relationship Id=\"c\" Type=\"http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties\" Target=\"core.xml\"/>";
+
+/// The declaration that a part is in UTF-16, where a CJK character takes two bytes, one less than in memory.
+const UTF16: &str = "<?xml version=\"1.0\" encoding=\"UTF-16\"?>";
+
+/// The extension namespace of the empty elements that CORE-005's search filled parts with, one node each.
+const EXTENSION: &str = "urn:x";
+
+/// A small generator of pseudo-random numbers (xorshift), from the scratch generators' seed, so that every run builds the same packages.
+struct Random(u64);
+
+impl Random {
+    /// The scratch generators' seed.
+    fn new() -> Self {
+        Self(0x9E37_79B9_7F4A_7C15)
+    }
+
+    /// The next number.
+    fn advance(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    /// A CJK character, U+4E00 to U+9E1F: three bytes in UTF-8, and so in memory, two in UTF-16. Random, so that the compression ratio limit refuses nothing.
+    fn cjk(&mut self) -> char {
+        let offset = u32::try_from(self.advance() % 20_000).unwrap();
+        char::from_u32(0x4E00 + offset).unwrap()
+    }
+
+    /// `count` CJK characters.
+    fn cjk_text(&mut self, count: usize) -> String {
+        (0..count).map(|_| self.cjk()).collect()
+    }
+}
+
+/// `text` in UTF-16, little-endian, after a byte order mark.
+fn utf16(text: &str) -> Vec<u8> {
+    [0xFF, 0xFE]
+        .into_iter()
+        .chain(text.encode_utf16().flat_map(u16::to_le_bytes))
+        .collect()
+}
+
+/// The bytes that `text` takes in UTF-16, without the byte order mark.
+fn utf16_size(text: &str) -> usize {
+    2 * text.encode_utf16().count()
+}
+
+/// What is left of the two budgets that all of a package's metadata shares, [`Limits::max_metadata_total_size`] and [`Limits::max_xml_nodes`].
+struct Budgets {
+    /// Bytes of metadata, uncompressed.
+    bytes: usize,
+    /// XML nodes.
+    nodes: usize,
+}
+
+impl Budgets {
+    /// The default limits' budgets, untouched.
+    fn full() -> Self {
+        let limits = Limits::default();
+        Self {
+            bytes: limits.max_metadata_total_size,
+            nodes: limits.max_xml_nodes,
+        }
+    }
+
+    /// Takes a part of `bytes` bytes and `nodes` nodes from the budgets.
+    fn take(&mut self, bytes: usize, nodes: usize) {
+        self.bytes = self.bytes.checked_sub(bytes).unwrap();
+        self.nodes = self.nodes.checked_sub(nodes).unwrap();
+    }
+
+    /// The most bytes the next metadata part may take: what is left, but no more than [`Limits::max_metadata_size`].
+    fn part(&self) -> usize {
+        self.bytes.min(Limits::default().max_metadata_size)
+    }
+}
+
+/// The longest name of an entry, [`Limits::max_name_length`] bytes.
+fn longest_name() -> usize {
+    Limits::default().max_name_length
+}
+
+/// A name of at most `bytes` bytes and at least two fewer: `counter`, then CJK characters (CORE-005's `cjk_name`).
+fn cjk_name(random: &mut Random, counter: usize, bytes: usize) -> String {
+    let mut name = counter.to_string();
+    while name.len() + 3 <= bytes {
+        name.push(random.cjk());
+    }
+    name
+}
+
+/// An empty relationships part: two nodes of the budget, the root element and its namespace declaration.
+const EMPTY_RELATIONSHIPS: &str =
+    "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"/>";
+
+/// Adds `count` empty relationships parts whose source parts do not exist, deflated, with the longest names, CJK characters between `_rels/` and `.rels` (1,022 to 1,024 bytes) (CORE-005's `add_orphan_rels`); [`take_orphans`] takes them from the budgets.
+fn add_orphans(zip: &mut ZipWriter, random: &mut Random, count: usize) {
+    for counter in 0..count {
+        let name = cjk_name(
+            random,
+            counter,
+            longest_name() - "_rels/".len() - ".rels".len(),
+        );
+        zip.add(
+            &format!("_rels/{name}.rels"),
+            EMPTY_RELATIONSHIPS.as_bytes(),
+        )
+        .unwrap();
+    }
+}
+
+/// Takes `count` empty relationships parts from the budgets.
+fn take_orphans(budgets: &mut Budgets, count: usize) {
+    budgets.take(count * EMPTY_RELATIONSHIPS.len(), 2 * count);
+}
+
+/// The worst list of entries (CORE-005's `orphans`): the entry limit filled with empty relationships parts whose source parts do not exist, with the longest names in CJK characters, because opening keeps several copies of every name and a model of every relationships part. The documentation gives 73 MiB.
+fn worst_entries() -> Vec<u8> {
+    let mut random = Random::new();
+    let mut zip = ZipWriter::new();
+    zip.add(
+        "[Content_Types].xml",
+        format!("<Types xmlns=\"{CONTENT_TYPES}\"/>").as_bytes(),
+    )
+    .unwrap();
+    add_orphans(&mut zip, &mut random, Limits::default().max_entries - 1);
+    zip.finish().unwrap()
+}
+
+/// `counter` as two CJK characters, the higher digit first in base 20,000, so that values that begin with it grow in the order they are written.
+fn cjk_counter(counter: usize) -> String {
+    [counter / 20_000, counter % 20_000]
+        .into_iter()
+        .map(|digit| char::from_u32(0x4E00 + u32::try_from(digit).unwrap()).unwrap())
+        .collect()
+}
+
+/// A metadata part whose values the models keep several times: the content types stream with the longest part names, or a relationships part with the longest identifiers (CORE-011's review: the shapes of `v1`, rebuilt from bayan-core#49's description).
+struct Values {
+    /// The part's start: the declaration of UTF-16 and the root's start tag.
+    head: String,
+    /// The root's end tag.
+    tail: &'static str,
+    /// An element, from its value and the spaces before its end.
+    element: fn(&str, &str) -> String,
+    /// How many CJK characters a value has.
+    characters: usize,
+    /// How many nodes an element takes.
+    nodes: usize,
+}
+
+impl Values {
+    /// Overrides that name parts with the longest names allowed, a slash and 341 CJK characters: 1,024 bytes in memory, three a character where the file takes two, and kept four or five times by the model. Three nodes each.
+    fn part_names() -> Self {
+        Self {
+            head: format!("{UTF16}<Types xmlns=\"{CONTENT_TYPES}\">"),
+            tail: "</Types>",
+            element: |name, spaces| {
+                format!("<Override PartName=\"/{name}\" ContentType=\"a/b\"{spaces}/>")
+            },
+            characters: (longest_name() - 1) / 3,
+            nodes: 3,
+        }
+    }
+
+    /// Relationships whose identifiers are as long as an XML name may be, 85 CJK characters: 255 bytes in memory, kept three times by the model. Four nodes each.
+    fn identifiers() -> Self {
+        Self {
+            head: format!("{UTF16}<Relationships xmlns=\"{RELATIONSHIPS}\">"),
+            tail: "</Relationships>",
+            element: |id, spaces| {
+                format!("<Relationship Id=\"{id}\" Type=\"t\" Target=\"x\"{spaces}/>")
+            },
+            characters: Limits::default().max_xml_name_length / 3,
+            nodes: 4,
+        }
+    }
+
+    /// The part in UTF-16, which fills `size` bytes, or one byte less if `size` is odd, within the nodes left: as many elements as fit, the last one with the spaces that fill the rest before its end. Every value begins with a counter, [`cjk_counter`], so that the values are distinct and grow in the order they are written, which is the order in which the model's ordered map receives them: a map filled in order keeps its nodes about half full, which takes the most memory (with values in a random order, the shapes of CORE-011's review take about 2 MiB less).
+    fn fill(&self, random: &mut Random, size: usize, budgets: &mut Budgets) -> Vec<u8> {
+        let full = utf16_size(&(self.element)(&"中".repeat(self.characters), ""));
+        let mut room = size - 2 - utf16_size(&self.head) - utf16_size(self.tail);
+        let mut nodes = 2;
+        let mut counter = 0;
+        let mut text = self.head.clone();
+        while room >= full && nodes + self.nodes <= budgets.nodes {
+            room -= full;
+            let last = room < full || nodes + 2 * self.nodes > budgets.nodes;
+            let spaces = if last {
+                " ".repeat(room / 2)
+            } else {
+                String::new()
+            };
+            room -= utf16_size(&spaces);
+            let value = cjk_counter(counter) + &random.cjk_text(self.characters - 2);
+            text.push_str(&(self.element)(&value, &spaces));
+            nodes += self.nodes;
+            counter += 1;
+        }
+        text.push_str(self.tail);
+        let bytes = utf16(&text);
+        budgets.take(bytes.len(), nodes);
+        bytes
+    }
+}
+
+/// A core properties part in UTF-16 that fills what is left of the size budget, or one byte less: a title that is one run of CJK characters beginning with a character reference, so that bayan-xml copies the run to resolve the reference while the model builds a copy of its own (CORE-011's review: the core properties of `v4`, rebuilt).
+fn long_title(random: &mut Random, budgets: &mut Budgets) -> Vec<u8> {
+    let head = format!(
+        "{UTF16}<cp:coreProperties xmlns:cp=\"{CORE_PROPERTIES}\" xmlns:dc=\"{DUBLIN_CORE}\"><dc:title>&#x4E2D;"
+    );
+    let tail = "</dc:title></cp:coreProperties>";
+    let characters = (budgets.part() - 2 - utf16_size(&head) - utf16_size(tail)) / 2;
+    let bytes = utf16(&format!("{head}{}{tail}", random.cjk_text(characters)));
+    budgets.take(bytes.len(), 5);
+    bytes
+}
+
+/// The package relationships part with the core properties relationship alone, in UTF-8.
+fn core_relationship(budgets: &mut Budgets) -> Vec<u8> {
+    let bytes =
+        format!("<Relationships xmlns=\"{RELATIONSHIPS}\">{CORE_RELATIONSHIP}</Relationships>")
+            .into_bytes();
+    budgets.take(bytes.len(), 6);
+    bytes
+}
+
+/// The worst metadata (CORE-011's review: `v1`): a content types stream of 8 MiB with the longest CJK part names in UTF-16, then a relationships part with the longest CJK identifiers in UTF-16 that fills the rest of the size budget, both stored. The models keep both several times, so this is the most memory that stays in memory per byte of metadata. The documentation gives 123 MiB.
+fn worst_metadata() -> Vec<u8> {
+    let mut random = Random::new();
+    let mut budgets = Budgets::full();
+    let mut zip = ZipWriter::new();
+    let size = budgets.part();
+    let content_types = Values::part_names().fill(&mut random, size, &mut budgets);
+    zip.add_stored("[Content_Types].xml", &content_types)
+        .unwrap();
+    let size = budgets.part();
+    let relationships = Values::identifiers().fill(&mut random, size, &mut budgets);
+    zip.add_stored("_rels/.rels", &relationships).unwrap();
+    zip.finish().unwrap()
+}
+
+/// The worst with the core properties part as the last part (CORE-011's review: `v4`): the same content types stream, the core properties relationship, then the core properties part with what is left of the size budget, one title in UTF-16 that begins with a character reference, all stored. The documentation gives 122 MiB with the core properties read.
+fn worst_core_properties() -> Vec<u8> {
+    let mut random = Random::new();
+    let mut budgets = Budgets::full();
+    let mut zip = ZipWriter::new();
+    let size = budgets.part();
+    let content_types = Values::part_names().fill(&mut random, size, &mut budgets);
+    zip.add_stored("[Content_Types].xml", &content_types)
+        .unwrap();
+    let relationships = core_relationship(&mut budgets);
+    zip.add_stored("_rels/.rels", &relationships).unwrap();
+    let core = long_title(&mut random, &mut budgets);
+    zip.add_stored("core.xml", &core).unwrap();
+    zip.finish().unwrap()
+}
+
+/// The worst list of entries with the worst metadata (CORE-011's review: `x-v1`): 9,998 empty relationships parts whose source parts do not exist, with the longest CJK names, then the stream and the relationships of [`worst_metadata`] in what they left of the budgets, the relationships part last. The documentation gives up to 182 MiB for the combinations.
+fn worst_entries_with_worst_metadata() -> Vec<u8> {
+    let mut random = Random::new();
+    let mut budgets = Budgets::full();
+    let mut zip = ZipWriter::new();
+    let orphans = Limits::default().max_entries - 2;
+    let size = budgets.part();
+    take_orphans(&mut budgets, orphans);
+    let content_types = Values::part_names().fill(&mut random, size, &mut budgets);
+    zip.add_stored("[Content_Types].xml", &content_types)
+        .unwrap();
+    add_orphans(&mut zip, &mut random, orphans);
+    let size = budgets.part();
+    let relationships = Values::identifiers().fill(&mut random, size, &mut budgets);
+    zip.add_stored("_rels/.rels", &relationships).unwrap();
+    zip.finish().unwrap()
+}
+
+/// The worst list of entries with the worst core properties (CORE-011's review: `x-v4`): 9,997 empty relationships parts whose source parts do not exist, with the longest CJK names, then the metadata of [`worst_core_properties`] in what they left of the budgets. The documentation gives up to 182 MiB for the combinations.
+fn worst_entries_with_worst_core_properties() -> Vec<u8> {
+    let mut random = Random::new();
+    let mut budgets = Budgets::full();
+    let mut zip = ZipWriter::new();
+    let orphans = Limits::default().max_entries - 3;
+    let size = budgets.part();
+    take_orphans(&mut budgets, orphans);
+    let content_types = Values::part_names().fill(&mut random, size, &mut budgets);
+    zip.add_stored("[Content_Types].xml", &content_types)
+        .unwrap();
+    add_orphans(&mut zip, &mut random, orphans);
+    let relationships = core_relationship(&mut budgets);
+    zip.add_stored("_rels/.rels", &relationships).unwrap();
+    let core = long_title(&mut random, &mut budgets);
+    zip.add_stored("core.xml", &core).unwrap();
+    zip.finish().unwrap()
+}
+
+/// A name of `characters` characters: `counter`, then CJK characters (CORE-005's `segment`).
+fn segment(random: &mut Random, counter: usize, characters: usize) -> String {
+    let mut name = counter.to_string();
+    let mut count = name.chars().count();
+    while count < characters {
+        name.push(random.cjk());
+        count += 1;
+    }
+    name
+}
+
+/// CORE-005's heaviest content types stream for its nodes (`heavy_types`, its "stream A"): in UTF-16, as many overrides as fit into a part of 8 MiB, each naming a part of 341 characters, a counter and CJK characters. Returns the bytes and the nodes it takes.
+fn heavy_types(random: &mut Random) -> (Vec<u8>, usize) {
+    let limits = Limits::default();
+    let head = format!("{UTF16}<Types xmlns=\"{CONTENT_TYPES}\">");
+    let tail = "</Types>";
+    let mut current = 2 + utf16_size(&head);
+    let mut text = head;
+    let mut nodes = 2;
+    let mut count = 0;
+    loop {
+        let item = format!(
+            "<Override PartName=\"/{}\" ContentType=\"a/b\"/>",
+            segment(random, count, 341)
+        );
+        let item_size = utf16_size(&item);
+        if current + item_size + 2 * tail.len() > limits.max_metadata_size
+            || nodes + 3 > limits.max_xml_nodes
+        {
+            break;
+        }
+        current += item_size;
+        text.push_str(&item);
+        nodes += 3;
+        count += 1;
+    }
+    text.push_str(tail);
+    (utf16(&text), nodes)
+}
+
+/// A piece of one of CORE-005's parts.
+#[derive(Clone, Copy)]
+enum Piece {
+    /// One relationship whose CJK target takes about this many bytes of the file.
+    Target(usize),
+    /// This many empty elements in the extension namespace, one node each.
+    Elements(usize),
+}
+
+/// The bytes that `count` small items of `each` characters take in UTF-16 (CORE-005's `small`).
+fn small(count: usize, each: usize) -> usize {
+    count * each * 2
+}
+
+/// One of CORE-005's parts in UTF-16, with CJK text (its `document`): a relationships part in which the extension namespace is declared, with the core properties relationship first if `core`, or, if `title` is given, a core properties part whose title takes about that many bytes of the file; then `pieces` in order. Returns the bytes and the nodes it takes.
+fn document(
+    random: &mut Random,
+    core: bool,
+    title: Option<usize>,
+    pieces: &[Piece],
+) -> (Vec<u8>, usize) {
+    let mut text = UTF16.to_owned();
+    let mut nodes;
+    let tail;
+    if let Some(title) = title {
+        let _ = write!(
+            text,
+            "<cp:coreProperties xmlns:cp=\"{CORE_PROPERTIES}\" xmlns:dc=\"{DUBLIN_CORE}\" xmlns:x=\"{EXTENSION}\">"
+        );
+        nodes = 4;
+        if title > 0 {
+            let _ = write!(text, "<dc:title>{}</dc:title>", random.cjk_text(title / 2));
+            nodes += 2;
+        }
+        tail = "</cp:coreProperties>";
+    } else {
+        let _ = write!(
+            text,
+            "<Relationships xmlns=\"{RELATIONSHIPS}\" xmlns:x=\"{EXTENSION}\">"
+        );
+        nodes = 3;
+        if core {
+            text.push_str(CORE_RELATIONSHIP);
+            nodes += 4;
+        }
+        tail = "</Relationships>";
+    }
+    for piece in pieces {
+        match *piece {
+            Piece::Target(bytes) => {
+                let _ = write!(
+                    text,
+                    "<Relationship Id=\"a\" Type=\"t\" Target=\"{}\"/>",
+                    random.cjk_text(bytes / 2)
+                );
+                nodes += 4;
+            }
+            Piece::Elements(count) => {
+                text.push_str(&"<x:b/>".repeat(count));
+                nodes += count;
+            }
+        }
+    }
+    text.push_str(tail);
+    (utf16(&text), nodes)
+}
+
+/// What CORE-005's search left of the size budget, in bytes, and of the node budget, so that its parts stay within them.
+const SLACK: (usize, usize) = (64 << 10, 16);
+
+/// CORE-005's worst metadata while parts were parsed into trees (its search's `m2`, 149 MiB then): the heaviest stream, then a relationships part with an empty extension element for every node left and a CJK target in UTF-16 with the bytes left, both stored. The documentation gives about 100 MiB now.
+fn tree_metadata() -> Vec<u8> {
+    let limits = Limits::default();
+    let mut random = Random::new();
+    let (content_types, used) = heavy_types(&mut random);
+    let elements = limits.max_xml_nodes - used - 3 - 4 - SLACK.1;
+    let target = (limits.max_metadata_total_size - content_types.len())
+        .min(limits.max_metadata_size)
+        - small(elements, 6)
+        - SLACK.0;
+    let (relationships, _) = document(
+        &mut random,
+        false,
+        None,
+        &[Piece::Elements(elements), Piece::Target(target)],
+    );
+    let mut zip = ZipWriter::new();
+    zip.add_stored("[Content_Types].xml", &content_types)
+        .unwrap();
+    zip.add_stored("_rels/.rels", &relationships).unwrap();
+    zip.add_stored("x.bin", b"x").unwrap();
+    zip.finish().unwrap()
+}
+
+/// CORE-005's worst with the core properties part as the last part while parts were parsed into trees (its search's `c2`, 144 MiB then): the heaviest stream, the core properties relationship in UTF-16, then a core properties part with a CJK title in UTF-16 with the bytes left and an empty extension element for every node left, all stored. The documentation gives about 100 MiB now, with the core properties read.
+fn tree_core_properties() -> Vec<u8> {
+    let limits = Limits::default();
+    let mut random = Random::new();
+    let (content_types, used) = heavy_types(&mut random);
+    let (relationships, relationships_nodes) = document(&mut random, true, None, &[]);
+    let elements = limits.max_xml_nodes - used - relationships_nodes - 6 - SLACK.1;
+    let title = (limits.max_metadata_total_size - content_types.len() - relationships.len())
+        .min(limits.max_metadata_size)
+        - small(elements, 6)
+        - SLACK.0;
+    let (core, _) = document(
+        &mut random,
+        false,
+        Some(title),
+        &[Piece::Elements(elements)],
+    );
+    let mut zip = ZipWriter::new();
+    zip.add_stored("[Content_Types].xml", &content_types)
+        .unwrap();
+    zip.add_stored("_rels/.rels", &relationships).unwrap();
+    zip.add_stored("core.xml", &core).unwrap();
+    zip.add_stored("x.bin", b"x").unwrap();
+    zip.finish().unwrap()
+}
+
+/// The content types stream of the last review of CORE-005 (`zz_orphans.rs`): in UTF-16, as many overrides as fit into a part of 8 MiB and the budgets, each naming a part of up to 1,024 bytes, a counter and CJK characters, deflated.
+fn orphans_content_types(random: &mut Random, budgets: &mut Budgets) -> Vec<u8> {
+    let head = format!("{UTF16}<Types xmlns=\"{CONTENT_TYPES}\">");
+    let tail = "</Types>";
+    let mut current = 2 + utf16_size(&head) + utf16_size(tail);
+    let mut text = head;
+    let mut nodes = 2;
+    let mut count = 0;
+    loop {
+        let item = format!(
+            "<Override PartName=\"/{}\" ContentType=\"a/b\"/>",
+            cjk_name(random, count, longest_name() - 1)
+        );
+        let item_size = utf16_size(&item);
+        if current + item_size > budgets.part() || nodes + 3 > budgets.nodes {
+            break;
+        }
+        current += item_size;
+        text.push_str(&item);
+        nodes += 3;
+        count += 1;
+    }
+    text.push_str(tail);
+    let bytes = utf16(&text);
+    budgets.take(bytes.len(), nodes);
+    bytes
+}
+
+/// The last relationships part of the last review of CORE-005 (`last_rels`): in UTF-16, one relationship whose CJK target fills what is left of the size budget after `elements` empty extension elements.
+fn last_relationships(random: &mut Random, budgets: &mut Budgets, elements: usize) -> Vec<u8> {
+    let head = format!(
+        "{UTF16}<Relationships xmlns=\"{RELATIONSHIPS}\" xmlns:x=\"u\"><Relationship Id=\"a\" Type=\"t\" Target=\""
+    );
+    let middle = "\"/>";
+    let element = "<x:a/>";
+    let tail = "</Relationships>";
+    let fixed = 2
+        + utf16_size(&head)
+        + utf16_size(middle)
+        + utf16_size(tail)
+        + elements * utf16_size(element);
+    let characters = (budgets.part() - fixed) / 2 - 4;
+    let bytes = utf16(&format!(
+        "{head}{}{middle}{}{tail}",
+        random.cjk_text(characters),
+        element.repeat(elements)
+    ));
+    budgets.take(bytes.len(), 3 + 4 + elements);
+    bytes
+}
+
+/// The core properties part of the last review of CORE-005 (`last_core`): in UTF-16, a CJK title that fills what is left of the size budget after `elements` empty extension elements.
+fn last_core_properties(random: &mut Random, budgets: &mut Budgets, elements: usize) -> Vec<u8> {
+    let head = format!(
+        "{UTF16}<cp:coreProperties xmlns:cp=\"{CORE_PROPERTIES}\" xmlns:dc=\"{DUBLIN_CORE}\" xmlns:x=\"u\"><dc:title>"
+    );
+    let middle = "</dc:title>";
+    let element = "<x:a/>";
+    let tail = "</cp:coreProperties>";
+    let fixed = 2
+        + utf16_size(&head)
+        + utf16_size(middle)
+        + utf16_size(tail)
+        + elements * utf16_size(element);
+    let characters = (budgets.part() - fixed) / 2 - 4;
+    let bytes = utf16(&format!(
+        "{head}{}{middle}{}{tail}",
+        random.cjk_text(characters),
+        element.repeat(elements)
+    ));
+    budgets.take(bytes.len(), 6 + elements);
+    bytes
+}
+
+/// The worst list of entries with CORE-005's worst metadata (its last review's `w5`, 207 MiB then): the content types stream of that review, 9,997 empty relationships parts whose source parts do not exist, with the longest CJK names, then a part and its relationships part, last, with one long CJK target and an empty extension element for every node left, all deflated. The documentation gives up to 182 MiB for the combinations.
+fn worst_entries_with_tree_metadata() -> Vec<u8> {
+    let mut random = Random::new();
+    let mut budgets = Budgets::full();
+    let mut zip = ZipWriter::new();
+    let content_types = orphans_content_types(&mut random, &mut budgets);
+    zip.add("[Content_Types].xml", &content_types).unwrap();
+    let orphans = Limits::default().max_entries - 3;
+    add_orphans(&mut zip, &mut random, orphans);
+    take_orphans(&mut budgets, orphans);
+    let elements = budgets.nodes - 7;
+    zip.add("z", b"z").unwrap();
+    let last = last_relationships(&mut random, &mut budgets, elements);
+    zip.add("_rels/z.rels", &last).unwrap();
+    zip.finish().unwrap()
+}
+
+/// The worst list of entries with CORE-005's worst core properties (its last review's `c5`, 202 MiB then): the same content types stream and entries, the core properties relationship, then a core properties part with one long CJK title and an empty extension element for every node left, all deflated. The documentation gives up to 182 MiB for the combinations.
+fn worst_entries_with_tree_core_properties() -> Vec<u8> {
+    let mut random = Random::new();
+    let mut budgets = Budgets::full();
+    let mut zip = ZipWriter::new();
+    let content_types = orphans_content_types(&mut random, &mut budgets);
+    zip.add("[Content_Types].xml", &content_types).unwrap();
+    let orphans = Limits::default().max_entries - 3;
+    add_orphans(&mut zip, &mut random, orphans);
+    take_orphans(&mut budgets, orphans);
+    let relationships = core_relationship(&mut budgets);
+    zip.add("_rels/.rels", &relationships).unwrap();
+    let elements = budgets.nodes - 6;
+    let core = last_core_properties(&mut random, &mut budgets, elements);
+    zip.add("core.xml", &core).unwrap();
+    zip.finish().unwrap()
+}
