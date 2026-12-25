@@ -16,7 +16,12 @@
 //!
 //! ## Untrusted input
 //!
-//! Every blob from another replica, from storage or from the network goes through [`Doc::import`], within [`ImportLimits`]. The limits and checks there narrow what a hostile blob can do; they cannot make Loro safe (CORE-004 report, §7 and §8, which studied Loro 1.16.2; the workspace pins 1.17.1):
+//! Bytes and versions from another replica, from storage or from the network can reach the CRDT library in these ways, and only the first is guarded today:
+//!
+//! - [`Doc::import`] (and [`Doc::load`], which imports through it) checks every blob against [`ImportLimits`] before the library imports it, contains a panic of the library, and, where the limits ask for it ([`ImportLimits::inspect_values`]), inspects how deeply the imported values are nested; a contained panic, or a value nested too deep, poisons the document.
+//! - [`Version::decode`] and [`VersionVector::decode`] hand their bytes to the library's decoders, and [`Doc::export_shallow_snapshot`], [`Doc::export_updates`] and [`Doc::checkout`] hand the library a version or a version vector that can come from another replica, with none of these guards: nothing limits their input, and a panic of the library in them is not contained and poisons no document. Guarding them is later work, which the architecture reviews ask for (finding M2 of 2026-10-27 and M14 of 2026-11-20).
+//!
+//! The limits and checks of [`Doc::import`] narrow what a hostile blob can do; they cannot make Loro safe (CORE-004 report, §7 and §8, which studied Loro 1.16.2; the version in use is the workspace's pin of `loro`, in its root `Cargo.toml`):
 //!
 //! - **Panics.** Loro panics on many crafted blobs. [`Doc::import`] contains such a panic where panics unwind (native builds) and poisons the document: from then on it and every handle to it refuse to work ([`CrdtError::Poisoned`], or an empty value where a method returns no error), because the library's internal locks are poisoned and any further call would panic outside the containment. Where panics abort (WebAssembly), the engine stops and its host must restart it and reload the last good state.
 //! - **Panic messages.** Before the panic is contained, Rust's panic hook runs, and the panic messages of Loro and of the crates it uses (generic-btree's, for example, print the tree element, which for rich text holds the text) can quote document text. The adapter does not install a hook (it is process-wide): **a host must install a panic hook that never prints or records panic messages, whichever crate raises them, before it imports untrusted blobs**; filtering by crate is not enough (docs AGENTS.md §6). bayan-ffi does so for panics inside the engine (CORE-007).
