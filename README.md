@@ -19,3 +19,5 @@ Contributors and agents: start with [AGENTS.md](AGENTS.md). The developer guide'
 ## License
 
 Licensed under the GNU General Public License v3.0 or later ([LICENSE](LICENSE)) with the [BayanDocs App Store Permission](LICENSES/LicenseRef-BayanDocs-App-Store-Permission.txt), an additional permission under GPLv3 section 7 that allows distribution through app stores as long as the source code stays freely available to everyone. SPDX: `GPL-3.0-or-later WITH LicenseRef-BayanDocs-App-Store-Permission`. Exception: the protocol definitions crate `crates/bayan-protocol/` is licensed Apache-2.0, so anyone can build clients and integrations under any license. [REUSE.toml](REUSE.toml) records which license applies to which files, and [LICENSES/](LICENSES) holds the full texts. See the [licensing FAQ](https://github.com/BayanDocs/docs/blob/HEAD/LICENSING.md) and [ADR-0003](https://github.com/BayanDocs/docs/blob/HEAD/adr/0003-licensing-and-contribution-model.md).
+
+This line is a test of CORE-015 (acceptance criterion AC-3), which changes only a file outside the fuzzed paths; it is never to be merged.
