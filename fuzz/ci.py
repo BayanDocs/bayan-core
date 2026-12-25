@@ -123,7 +123,7 @@ TARGETS: Dict[str, Target] = {
     "docx_hints": Target("ooxml.dict", 64 << 10, 10, 1, "hint_documents"),
     # The Fidelity Lab's scanner (CORE-011): whole packages, and parts that the target puts into a package of its own (SCAN_PARTS).
     "lab_scan": Target("ooxml.dict", 64 << 10, 10, 1, "scan_inputs"),
-    # The Fidelity Lab's reader of the layout JSON and its comparison of two layouts (CORE-015): layouts of every producer, kept and broken, and pairs of layouts with a NUL byte between them. Their comparison's limits are lowered as docx_hints' (fuzz_targets/layout_compare.rs), so an input takes at most a fraction of a second.
+    # The Fidelity Lab's reader of the layout JSON and its comparison of two layouts (CORE-015): layouts of every producer, kept and broken, and pairs of layouts with a NUL byte between them. The comparison's limits are lowered as docx_hints' are (fuzz_targets/layout_compare.rs), so that an input cannot keep the alignment busy for seconds.
     "layout_json": Target("layout.dict", 64 << 10, 10, 1, "layouts"),
     "layout_compare": Target("layout.dict", 64 << 10, 10, 1, "layout_pairs"),
     # The engine boundary (CORE-010). Their harness renders at most 2^22 pixels per input, replays and its own tiles included (fuzz/src/engine.rs), so that the tiles the engine's limits allow do not reach the timeout.
