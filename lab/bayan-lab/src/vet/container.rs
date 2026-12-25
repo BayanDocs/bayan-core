@@ -100,7 +100,7 @@ fn directory(bytes: &[u8], reasons: &mut BTreeSet<Rejection>) -> Option<Director
     (directory.start <= directory.end && directory.end <= bytes.len()).then_some(directory)
 }
 
-/// Walks the central directory's headers, in the order of bayan-opc's entries, and checks that they end exactly where the directory must end; adds a reason for an entry's comment and for a central directory signature after the headers. Returns `false` if a header was not where bayan-opc found it.
+/// Walks the central directory's headers, in the order of bayan-opc's entries, and checks that they end exactly where the directory must end; adds the reasons for each header's comment and extra fields ([`central_header`]) and for a central directory signature after the headers. Returns `false` if a header was not where bayan-opc found it.
 fn central_headers(
     bytes: &[u8],
     zip: &ZipArchive<'_>,
