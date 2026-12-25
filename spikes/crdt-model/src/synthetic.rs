@@ -136,7 +136,7 @@ fn table(
     Ok(cells)
 }
 
-/// The brief's synthetic document in the BayanDocs model: the paragraphs of the shared workload (about 100 characters each, with bold and italic runs), a field in every 30th paragraph, an object in every 150th, a bookmark in every 75th, a table of 5 × 4 cells after every 75th paragraph, every 20th paragraph a heading, and comments over random ranges, each with its own story and a reference atom. Committed every 100 paragraphs, as an import would.
+/// The brief's synthetic document in the BayanDocs model: the paragraphs of the workload (`crdt-workload`) (about 100 characters each, with bold and italic runs), a field in every 30th paragraph, an object in every 150th, a bookmark in every 75th, a table of 5 × 4 cells after every 75th paragraph, every 20th paragraph a heading, and comments over random ranges, each with its own story and a reference atom. Committed every 100 paragraphs, as an import would.
 ///
 /// # Errors
 ///

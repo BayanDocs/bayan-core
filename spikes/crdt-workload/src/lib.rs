@@ -86,7 +86,7 @@ pub struct Shape {
     pub max_paragraph_chars: usize,
     /// Number of comments.
     pub comments: usize,
-    /// Number of tables (used by the full BayanDocs model only; the shared subset has none).
+    /// Number of tables (used by the full BayanDocs model only; the subset that the Automerge comparison shared has none).
     pub tables: usize,
 }
 
@@ -382,7 +382,7 @@ pub fn edit_script(seed: u64, count: usize) -> Vec<Edit> {
         .collect()
 }
 
-/// The 64-bit FNV-1a hash of some bytes (not cryptographic; it only shows that two benchmarks built the same text).
+/// The 64-bit FNV-1a hash of some bytes (not cryptographic; it only shows whether two texts are the same, such as the text that a benchmark stored and the one that the generator made, and gives the files of the fuzzer's findings short names).
 #[must_use]
 pub fn fnv1a64(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xCBF2_9CE4_8422_2325, |hash, byte| {
