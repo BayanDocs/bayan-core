@@ -522,8 +522,25 @@ fn preflight(root: &Path) -> Result<Gate, String> {
 }
 
 fn fmt(gate: &Gate) -> Result<(), String> {
-    process::run(cargo(&gate.root).args(["fmt", "--all", "--check"]))
+    let [main, fuzz] = FMT;
+    process::run(cargo(&gate.root).args(main))?;
+    println!(
+        "    The fuzz workspace (fuzz/), a Cargo workspace of its own, which the command above does not reach:"
+    );
+    process::run(cargo(&gate.root).args(fuzz))
 }
+
+/// The arguments after `cargo` of the formatting step: the main workspace, then the fuzz workspace, a separate Cargo workspace for cargo-fuzz (CORE-005) that `cargo fmt --all` of the main one does not reach (CORE-015). Formatting builds nothing and fetches no dependency (`cargo fmt` asks Cargo only for the workspace's own packages), so the gate checks both on every system it runs on, although the fuzz targets are built on Linux only; `.github/workflows/fuzz.yml` lints the fuzz workspace with Clippy where it builds it.
+const FMT: [&[&str]; 2] = [
+    &["fmt", "--all", "--check"],
+    &[
+        "fmt",
+        "--manifest-path",
+        "fuzz/Cargo.toml",
+        "--all",
+        "--check",
+    ],
+];
 
 /// Runs Clippy once for every entry of [`CLIPPY_RUNS`], printing which run it is, and stops at the first that fails. After each run, compares the files that the compiler read for every unit of a workspace member, as its dependency files list them, with the files that the source check read, Clippy's own two and [`DATA_FILES`], and checks the environment variables that the compiler read for the units that ship of the members that [`OUTSIDE_WORLD`] does not list with the whole of `std::env`: only Cargo's `CARGO_PKG_*` and Clippy's own `CLIPPY_ARGS` and `CLIPPY_CONF_DIR` (`dep_info.rs`). After the last, it checks that every member named in [`DATA_FILES`] read its files, and that the code that ships, as the compiler's record shows it, uses the modules of the standard library that exist for the outside world, and the items of `ITEMS` that reach it outside them, only as [`OUTSIDE_WORLD`] and [`APPROVED_ITEMS`] allow (`outside_world.rs`).
 ///
@@ -1000,6 +1017,19 @@ mod tests {
                 "deny",
                 "guardrails",
                 "determinism"
+            ]
+        );
+    }
+
+    /// The formatting step checks the fuzz workspace too, which `cargo fmt --all` of the main workspace does not reach, so that a formatting slip in `fuzz/` fails the gate on every system before a push (CORE-015, AC-10).
+    #[test]
+    fn formats_the_main_workspace_and_the_fuzz_workspace() {
+        let commands: Vec<String> = FMT.iter().map(|args| args.join(" ")).collect();
+        assert_eq!(
+            commands,
+            [
+                "fmt --all --check",
+                "fmt --manifest-path fuzz/Cargo.toml --all --check"
             ]
         );
     }
