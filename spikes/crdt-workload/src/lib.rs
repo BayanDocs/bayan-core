@@ -1,8 +1,8 @@
 //! # crdt-workload
 //!
-//! The benchmark workload that work package CORE-004 runs on Loro (through bayan-crdt) and on Automerge, so that both libraries are measured on exactly the same document and the same edits ([CORE-004]).
+//! The benchmark workload that work package CORE-004 ran on Loro (through bayan-crdt) and on Automerge, so that both libraries were measured on exactly the same document and the same edits ([CORE-004]). The Automerge side has since left the workspace; the note at the top of `spikes/crdt-model/REPORT.md` says where its code and results are.
 //!
-//! Everything here is deterministic: the same seed always produces the same document and the same edits, on every platform. The crate has no dependencies, so it adds nothing to either measurement.
+//! Everything here is deterministic: the same seed always produces the same document and the same edits, on every platform. The crate has no dependencies, so it added nothing to either measurement.
 //!
 //! - [`Rng`]: a small seeded random number generator (SplitMix64).
 //! - [`paragraphs`] and [`comments`]: the synthetic 500-page document of the brief, as plain data (text, formatting ranges, comment ranges).
@@ -10,7 +10,7 @@
 //! - [`resident_bytes`] and [`wasm_linear_memory_bytes`]: memory probes for native runs and WebAssembly runs.
 //! - [`metric`]: prints one measurement as a line `metric <name> <value> <unit>`, which the report's tables are built from.
 //!
-//! **Positions.** Both libraries store the document as one sequence in which every paragraph contributes its characters plus one boundary element: the BayanDocs model ends each paragraph with a paragraph-end atom, and Automerge starts each paragraph with a block marker. A *sequence position* counts one per character (Unicode scalar value) and one per boundary element, so a document with `n` paragraphs has `characters + n` positions in both libraries, and the edit script resolves its positions against that length.
+//! **Positions.** Both libraries stored the document as one sequence in which every paragraph contributes its characters plus one boundary element: the BayanDocs model ends each paragraph with a paragraph-end atom, and Automerge started each paragraph with a block marker. A *sequence position* counts one per character (Unicode scalar value) and one per boundary element, so a document with `n` paragraphs had `characters + n` positions in both libraries, and the edit script resolves its positions against that length.
 //!
 //! **Status:** spike code (CORE-004). Nothing under `crates/` may depend on it.
 //!
@@ -86,7 +86,7 @@ pub struct Shape {
     pub max_paragraph_chars: usize,
     /// Number of comments.
     pub comments: usize,
-    /// Number of tables (used by the full BayanDocs model only; the shared subset has none).
+    /// Number of tables (used by the full BayanDocs model only; the subset that the Automerge comparison shared has none).
     pub tables: usize,
 }
 
@@ -220,7 +220,7 @@ pub fn sequence_len(paragraphs: &[Paragraph]) -> usize {
         .sum()
 }
 
-/// The canonical plain text of a list of paragraphs: their texts joined by line feeds. Both benchmarks hash it to prove that they built the same document.
+/// The canonical plain text of a list of paragraphs: their texts joined by line feeds. Both benchmarks hashed it to prove that they built the same document.
 #[must_use]
 pub fn canonical_text(paragraphs: &[Paragraph]) -> String {
     let texts: Vec<&str> = paragraphs
@@ -310,7 +310,7 @@ pub enum Resolved<'a> {
 }
 
 impl Edit {
-    /// The concrete edit for a sequence of `len` positions (at least 1). Nothing is ever inserted after, or deleted at, the last position, because the BayanDocs model never lets the final paragraph end of a story go; Automerge runs the same edits so that the documents stay the same size.
+    /// The concrete edit for a sequence of `len` positions (at least 1). Nothing is ever inserted after, or deleted at, the last position, because the BayanDocs model never lets the final paragraph end of a story go; Automerge ran the same edits, so that the documents stayed the same size.
     #[must_use]
     pub fn resolve(&self, len: usize) -> Resolved<'_> {
         let below = |at: u64, n: usize| match u64::try_from(n) {
@@ -382,7 +382,7 @@ pub fn edit_script(seed: u64, count: usize) -> Vec<Edit> {
         .collect()
 }
 
-/// The 64-bit FNV-1a hash of some bytes (not cryptographic; it only shows that two benchmarks built the same text).
+/// The 64-bit FNV-1a hash of some bytes (not cryptographic; it only shows whether two texts are the same, such as the text that a benchmark stored and the one that the generator made, and gives the files of the fuzzer's findings short names).
 #[must_use]
 pub fn fnv1a64(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xCBF2_9CE4_8422_2325, |hash, byte| {

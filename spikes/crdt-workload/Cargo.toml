@@ -1,6 +1,6 @@
 [package]
 name = "crdt-workload"
-description = "CORE-004 spike: the shared, dependency-free benchmark workload (seeded generator, synthetic 500-page text, edit script, memory probes)"
+description = "CORE-004 spike: the dependency-free benchmark workload that the Loro and Automerge benchmarks shared (seeded generator, synthetic 500-page text, edit script, memory probes)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
