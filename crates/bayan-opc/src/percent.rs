@@ -88,7 +88,6 @@ pub(crate) fn encode_non_ascii(text: &str) -> Cow<'_, str> {
     if text.is_ascii() {
         return Cow::Borrowed(text);
     }
-    const DIGITS: &[u8; 16] = b"0123456789ABCDEF";
     let mut encoded = String::with_capacity(text.len());
     for character in text.chars() {
         if character.is_ascii() {
@@ -97,17 +96,38 @@ pub(crate) fn encode_non_ascii(text: &str) -> Cow<'_, str> {
             let mut utf8 = [0_u8; 4];
             for &byte in character.encode_utf8(&mut utf8).as_bytes() {
                 encoded.push('%');
-                encoded.push(char::from(DIGITS[usize::from(byte >> 4)]));
-                encoded.push(char::from(DIGITS[usize::from(byte & 0x0F)]));
+                encoded.push(upper_hex_digit(byte >> 4));
+                encoded.push(upper_hex_digit(byte));
             }
         }
     }
     Cow::Owned(encoded)
 }
 
+/// The upper-case hexadecimal digit of the low four bits of `nibble`, computed rather than looked up in a table, so that no index can be out of bounds.
+fn upper_hex_digit(nibble: u8) -> char {
+    let value = nibble & 0x0F;
+    char::from(if value < 10 {
+        b'0' + value
+    } else {
+        b'A' + (value - 10)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn writes_the_hexadecimal_digits_of_every_byte() {
+        for byte in 0..=u8::MAX {
+            let expected = format!("{byte:02X}");
+            let written: String = [upper_hex_digit(byte >> 4), upper_hex_digit(byte)]
+                .into_iter()
+                .collect();
+            assert_eq!(written, expected);
+        }
+    }
 
     #[test]
     fn decodes_only_characters_part_names_hold_as_themselves() {

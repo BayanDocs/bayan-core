@@ -5,10 +5,10 @@ const TABLE: [u32; 256] = table();
 
 const fn table() -> [u32; 256] {
     let mut table = [0_u32; 256];
-    // The position in the table and the byte value it stands for, counted side by side so that no conversion is needed.
-    let mut index = 0;
+    // The entries not yet written, from the one for `byte` on, taken one at a time, so that no index is needed.
+    let mut rest: &mut [u32] = &mut table;
     let mut byte = 0_u32;
-    while index < 256 {
+    while let [entry, after @ ..] = rest {
         let mut remainder = byte;
         let mut bit = 0;
         while bit < 8 {
@@ -19,8 +19,8 @@ const fn table() -> [u32; 256] {
             };
             bit += 1;
         }
-        table[index] = remainder;
-        index += 1;
+        *entry = remainder;
+        rest = after;
         byte += 1;
     }
     table
@@ -41,7 +41,12 @@ impl Crc32 {
         let mut crc = self.0;
         for &byte in data {
             let [low, ..] = crc.to_le_bytes();
-            crc = TABLE[usize::from(low ^ byte)] ^ (crc >> 8);
+            #[expect(
+                clippy::indexing_slicing,
+                reason = "the index is a byte, below 256, and the table has 256 entries"
+            )]
+            let entry = TABLE[usize::from(low ^ byte)];
+            crc = entry ^ (crc >> 8);
         }
         self.0 = crc;
     }

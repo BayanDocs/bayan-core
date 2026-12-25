@@ -14,5 +14,67 @@ bayan-xml = { path = "../bayan-xml" }
 cfb.workspace = true
 miniz_oxide.workspace = true
 
-[lints]
-workspace = true
+# A parser crate (PARSER_CRATES in xtask/src/policy.rs) reads hostile input, so its code that ships may not index or slice where that can panic (finding L7 of the architecture review of 2026-10-27). Cargo cannot add a lint to the inherited workspace tables, so this crate keeps its own copy of them (root Cargo.toml) with two lines added at the end of [lints.clippy]; `cargo xtask verify` fails if the copy drifts from the original, and its lint audit guards the exceptions to the two lints like those to every other. Where an index or a slice cannot panic, mark it with `#[expect(clippy::indexing_slicing, reason = "…")]` (or `string_slice`), saying why; otherwise use checked access such as `get`.
+[lints.rust]
+# No unsafe code outside the binding crates (ADR-0006 §2). `forbid`, unlike `deny`, cannot be switched off again inside the code.
+unsafe_code = "forbid"
+# Inside an `unsafe fn`, each unsafe operation still needs its own `unsafe { }` block with a `// SAFETY:` comment.
+unsafe_op_in_unsafe_fn = "deny"
+# Every public item is documented.
+missing_docs = "warn"
+# Identifiers are ASCII, so look-alike letters from other scripts cannot hide in code review (documents may of course contain any script).
+non_ascii_idents = "deny"
+# Declares the switch that lets the lint canary (xtask/lint-canary) compile its deliberately broken code; nothing else uses it.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(bayan_lint_canary, values(any()))"] }
+
+[lints.clippy]
+# Clippy's default groups: correctness, suspicious, style, complexity, performance.
+all = { level = "warn", priority = -1 }
+# The float bans of clippy.toml (ADR-0005 §4, which allows no exceptions) are forbidden, not just warned about. `forbid`, like `unsafe_code` above, cannot be lowered again by code: `#[expect]` or `#[allow]` of this lint, or of a group that contains it such as `clippy::style` or `clippy::all`, fails with error E0453, and so does `-A clippy::disallowed_methods` on the command line. The hash-collection bans (`disallowed_types`) stay at "warn", because `#[expect(clippy::disallowed_types, reason = "…")]` is the sanctioned exception for a map whose order cannot affect output (ADR-0005 §5). `cargo xtask verify` fails if this line changes.
+disallowed_methods = "forbid"
+# One lint of those groups is switched off: manual_clamp recommends f32::clamp and f64::clamp, which clippy.toml forbids because they may return +0.0 or -0.0 non-deterministically, and it flags exactly the explicit comparison that is the sanctioned replacement (`if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }`). The lint canary's explicit_clamp case fails if this line is removed.
+manual_clamp = "allow"
+# Pedantic subset, numbers: layout arithmetic is integer BLU (ADR-0005), where a silent truncating, wrapping or sign-losing `as` cast is a layout bug.
+cast_lossless = "warn"
+cast_possible_truncation = "warn"
+cast_possible_wrap = "warn"
+cast_precision_loss = "warn"
+cast_sign_loss = "warn"
+checked_conversions = "warn"
+invalid_upcast_comparisons = "warn"
+unreadable_literal = "warn"
+# Pedantic subset, raw pointers: explicit and checked pointer casts in the FFI and WebAssembly bindings.
+borrow_as_ptr = "warn"
+cast_ptr_alignment = "warn"
+ptr_as_ptr = "warn"
+ptr_cast_constness = "warn"
+ref_as_ptr = "warn"
+transmute_ptr_to_ptr = "warn"
+# Pedantic subset, robustness and clarity: documented errors and panics, no huge stack arrays (the WebAssembly stack is small), no wildcard that hides a new enum variant, explicit imports.
+missing_errors_doc = "warn"
+missing_panics_doc = "warn"
+large_stack_arrays = "warn"
+match_wildcard_for_single_variants = "warn"
+wildcard_imports = "warn"
+enum_glob_use = "warn"
+# Restriction lints, determinism: iterating a hash map or set visits items in a random order (ADR-0005 §5).
+iter_over_hash_type = "warn"
+# Restriction lints, unsafe code (binding crates only): one operation per `unsafe` block, each with a `// SAFETY:` comment, and no such comments on safe code.
+undocumented_unsafe_blocks = "warn"
+multiple_unsafe_ops_per_block = "warn"
+unnecessary_safety_comment = "warn"
+unnecessary_safety_doc = "warn"
+# Restriction lints, exceptions: a lint is switched off only with `#[expect(lint, reason = "…")]`, never `#[allow]`, so every exception carries a justification and is flagged once it is no longer needed. Forbidden lints (`disallowed_methods`, and `unsafe_code` outside the binding crates) accept no exception at all.
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+# Restriction lints, engine hygiene: no `unwrap()` on hostile input (tests may), no leftover debugging or placeholders, no exiting the host process, and no printing (the engine never logs document content; the command-line tools opt in).
+unwrap_used = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+exit = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+# The only difference from the workspace tables: no indexing or slicing of slices and arrays (`indexing_slicing`) or of strings (`string_slice`) that can panic. Tests may index (clippy.toml's `allow-indexing-slicing-in-tests`), but Clippy has no such setting for `string_slice`, so tests slice strings with `get` too.
+indexing_slicing = "deny"
+string_slice = "deny"

@@ -29,7 +29,7 @@
 //! - [`Fixed`], a dimensionless fixed-point number with 32 binary fraction digits, for scale factors and transforms.
 //! - [`Angle`], in sixty-thousandths of a degree like DrawingML, with [`Angle::sin`] and [`Angle::cos`] computed in integer arithmetic: the same bits on every platform, and correctly rounded.
 //! - [`Percentage`], in thousandths of a percent, which holds both of OOXML's percentage units exactly.
-//! - Geometry: [`Point`], [`Size`], [`Rect`], [`Insets`] and the fixed-point affine [`Transform`] for rotating and scaling drawing objects.
+//! - Geometry: [`Point`], [`Size`], [`Rect`], [`Insets`] and the fixed-point affine [`Transform`] for rotating and scaling drawing objects. Every method of a point or a rectangle that adds or subtracts has a `checked_` twin that reports overflow instead (see [Overflow](#overflow)), with the error [`Overflow`] where the answer is already an `Option`.
 //! - [`ooxml`]: reading the measurements of OOXML attributes (twips, EMUs, half-points, eighths of a point, both percentage units, angles and Strict OOXML's universal measures such as `"1.5in"`), refusing anything malformed.
 //! - [`Blu::to_f64_lossy`], the one conversion to floating point, for display and debugging only. Nothing else in this crate uses floating point.
 //!
@@ -59,7 +59,12 @@
 //!
 //! ## Overflow
 //!
-//! Operators such as `+` behave like those of `i64`: they panic on overflow in builds with overflow checks (debug builds, by default) and wrap around otherwise. Values that come from a document can be anything that fits, so code that handles them uses the `checked_` and `saturating_` methods of [`Blu`], or first brings them into the range Word itself accepts; the geometry types compute with the operators and have no checked methods of their own yet. The parsers in [`ooxml`] refuse values that do not fit, and the methods that round return `None` when a result does not fit.
+//! Operators such as `+` behave like those of `i64`: they panic on overflow in builds with overflow checks (debug builds, by default) and wrap around otherwise, so in a release build a value too large turns into a wrong one without any sign. Values that come from a document can be anything that fits, so code that handles them uses the `checked_` and `saturating_` methods of [`Blu`], or first brings them into the range Word itself accepts. The parsers in [`ooxml`] refuse values that do not fit, and the methods that round return `None` when a result does not fit.
+//!
+//! The geometry types offer the same choice. Each method of [`Point`] and [`Rect`] that adds or subtracts, such as [`Rect::inset`], computes with the operators, and has a `checked_` twin, such as [`Rect::checked_inset`], that takes the same steps with checked arithmetic: it returns what the plain method returns wherever that one computes a result, and `None` exactly where the plain method would overflow ([`Overflow`] for [`Rect::checked_intersection`], whose result is already an `Option`), in debug and release builds alike. Which to use:
+//!
+//! - **The `checked_` methods** for geometry built from values that come from a document, or from anywhere else outside the engine's control, until those values have been brought into a range where nothing can overflow. On `None`, refuse the value or bring it into the range Word itself accepts; never compute on with the plain method.
+//! - **The plain methods** only where every value is known to stay far from the limits: constants, and values that have passed such a check, such as page sizes and margins limited to what Word allows (22 inches at most for a page). The range of a [`Blu`] is so large that sums and differences of a few such values cannot come near it.
 //!
 //! ## Layer
 //!
@@ -87,7 +92,7 @@ mod unit;
 pub use angle::Angle;
 pub use blu::Blu;
 pub use fixed::Fixed;
-pub use geometry::{Insets, Point, Rect, Size};
+pub use geometry::{Insets, Overflow, Point, Rect, Size};
 pub use percentage::Percentage;
 pub use rounding::{Rounding, scale};
 pub use transform::Transform;

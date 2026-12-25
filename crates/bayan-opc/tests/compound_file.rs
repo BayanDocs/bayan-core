@@ -171,6 +171,73 @@ fn rename(bytes: &mut [u8], at: usize, name: &str) {
     bytes[at + 64..at + 66].copy_from_slice(&u16::try_from(length).unwrap().to_le_bytes());
 }
 
+/// Writes `class_id` into the class ID field of the directory entry at `at`, 16 bytes at offset 80 ([MS-CFB] §2.6.1), exactly as given.
+fn store_class_id(bytes: &mut [u8], at: usize, class_id: [u8; 16]) {
+    bytes[at + 80..at + 96].copy_from_slice(&class_id);
+}
+
+#[test]
+fn returns_class_ids_as_the_file_stores_them() {
+    // The class ID written {01234567-89AB-CDEF-0123-456789ABCDEF}, stored as a compound file stores it: its first three fields little-endian, then eight bytes as they are. The cfb crate hands out RFC 4122's order (01 23 45 67 89 AB CD EF …), which bayan-opc converts back.
+    let storage = [
+        0x67, 0x45, 0x23, 0x01, 0xAB, 0x89, 0xEF, 0xCD, 0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD,
+        0xEF,
+    ];
+    // Sixteen different bytes, so that any change of their order shows.
+    let root = [
+        0xF0, 0xE1, 0xD2, 0xC3, 0xB4, 0xA5, 0x96, 0x87, 0x78, 0x69, 0x5A, 0x4B, 0x3C, 0x2D, 0x1E,
+        0x0F,
+    ];
+    let mut bytes = vba_project();
+    let at = directory_entry(&bytes, "Root Entry");
+    store_class_id(&mut bytes, at, root);
+    let at = directory_entry(&bytes, "VBA");
+    store_class_id(&mut bytes, at, storage);
+    let file = CompoundFile::open(&bytes, &Limits::default()).unwrap();
+    assert_eq!(file.root_class_id(), root);
+    let vba = file
+        .entries()
+        .iter()
+        .find(|entry| entry.name() == "VBA")
+        .unwrap();
+    assert_eq!(vba.kind(), CompoundEntryKind::Storage);
+    assert_eq!(vba.class_id(), storage);
+    // The streams have none.
+    for entry in file.entries() {
+        if entry.kind() == CompoundEntryKind::Stream {
+            assert_eq!(entry.class_id(), [0; 16], "{:?}", entry.path());
+        }
+    }
+    // Without one, a storage's class ID and the root's are all zero.
+    let plain = vba_project();
+    let file = CompoundFile::open(&plain, &Limits::default()).unwrap();
+    assert_eq!(file.root_class_id(), [0; 16]);
+    assert!(
+        file.entries()
+            .iter()
+            .all(|entry| entry.class_id() == [0; 16])
+    );
+}
+
+#[test]
+fn reads_a_stream_with_a_class_id_as_one_without() {
+    // [MS-CFB] requires a stream's class ID field to be all zero; one that is not is read as if it were, and the stream stays readable.
+    let mut bytes = vba_project();
+    let at = directory_entry(&bytes, "PROJECT");
+    store_class_id(&mut bytes, at, [0xA5; 16]);
+    let mut file = CompoundFile::open(&bytes, &Limits::default()).unwrap();
+    let project = file
+        .entries()
+        .iter()
+        .find(|entry| entry.name() == "PROJECT")
+        .unwrap();
+    assert_eq!(project.class_id(), [0; 16]);
+    assert_eq!(
+        file.read_stream(&["PROJECT"]).unwrap(),
+        b"ID=\"{00000000-0000-0000-0000-000000000000}\""
+    );
+}
+
 #[test]
 fn refuses_names_that_could_be_misread() {
     // `.` and `..` are legal names in a compound file, but a path would read them as "this storage" and "the storage above"; an empty name would vanish from a path.

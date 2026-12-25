@@ -1,6 +1,6 @@
-//! The lints that the audit force-warns: every lint and group that a lint table of the workspace sets to `warn` or `deny`, and every lint that the pinned compiler turns on by default for the workspace's edition, except those that force-warning cannot name (the skip list, [`UNGUARDED`]).
+//! The lints that the audit force-warns: every lint and group that a lint table of the workspace sets to `warn` or `deny`, and every lint that the pinned compiler turns on by default for the workspace's edition, except those that force-warning cannot name (the skip list, [`UNGUARDED`]). Cargo passes the same arguments to every member, so a lint that only some members' tables turn on, such as the parser crates' `clippy::indexing_slicing`, is force-warned in all of them; the audit judges its occurrences only where it is on, and leaves them out where it is off ([`off_in`]), deciding that from each member's own table, the lints that each group holds and the compiler's defaults.
 //!
-//! Both come from where they are decided, never from a list kept by hand: the lint tables from the manifests (`[workspace.lints]` in the root `Cargo.toml` and the copies in the binding crates' manifests), read only in their plain form ([`lint_table`] fails on every other form of TOML, which Cargo reads alike), and the compiler's defaults from `rustc --edition <edition> -W help`, run with the pinned toolchain, as are the lint groups of rustc, Clippy and rustdoc, which decide which `allow` entries switch a lint off ([`allowed_in`]), so that a lint added to a table, or a default lint that a new toolchain brings, is guarded from the same commit. The skip list cannot go stale: [`check_refusals`] fails when the compiler calls a force-warned lint unknown that the list does not hold, and when force-warning a listed lint no longer fails for the reason the list gives.
+//! Both come from where they are decided, never from a list kept by hand: the lint tables from the manifests (`[workspace.lints]` in the root `Cargo.toml` and the copies in the binding crates' and the parser crates' manifests), read only in their plain form ([`lint_table`] fails on every other form of TOML, which Cargo reads alike), and the compiler's defaults from `rustc --edition <edition> -W help`, run with the pinned toolchain, as are the lint groups of rustc, Clippy and rustdoc, with the lints each holds, which decide which `allow` entries switch a lint off ([`allowed_in`]) and which lints a member's table leaves off ([`off_in`]), so that a lint added to a table, or a default lint that a new toolchain brings, is guarded from the same commit. The skip list cannot go stale: [`check_refusals`] fails when the compiler calls a force-warned lint unknown that the list does not hold, and when force-warning a listed lint no longer fails for the reason the list gives.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -71,7 +71,7 @@ pub const UNGUARDED: [Unguarded; 7] = [
 /// The lint that reports unknown lint names. It is force-warned first, so that the compiler reports every other force-warned name it does not know.
 pub const UNKNOWN_LINTS: &str = "unknown_lints";
 
-/// The lint tables of the workspace's manifests: `[workspace.lints.<tool>]` in the root `Cargo.toml`, which every other member inherits (the guardrails step checks that), and `[lints.<tool>]` in the binding crates' manifests.
+/// The lint tables of the workspace's manifests: `[workspace.lints.<tool>]` in the root `Cargo.toml`, which every other member inherits (the guardrails step checks that), and `[lints.<tool>]` in the binding crates' and the parser crates' manifests.
 const LINT_TOOLS: [&str; 3] = ["rust", "clippy", "rustdoc"];
 
 /// The tools whose lint groups `rustc -W help` does not list, with the command that lists them under "Lint groups loaded by this crate:".
@@ -105,10 +105,12 @@ pub struct Guarded {
     pub edition: String,
     /// For each workspace member, the lints that its lint table switches off ([`allowed_in`]). A group such as `clippy::all` also force-warns these members of it, whose occurrences the audit ignores.
     pub allowed: BTreeMap<String, BTreeSet<String>>,
+    /// For each workspace member, the lints that some lint table names, at `warn` or `deny`, and that the audit therefore force-warns in every member, but that are off in this one ([`off_in`]), such as the parser crates' `clippy::indexing_slicing` in a crate that is not one: the audit leaves out their occurrences there, where nothing silences them.
+    pub off: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Guarded {
-    /// Reads the lint tables of the root manifest and of the binding crates among `packages`, the default levels and the groups of the compiler's lints from `rustc --edition <edition> -W help`, and Clippy's and rustdoc's groups from their own `-W help` ([`TOOL_HELP`]), each run in `root` so that the pinned toolchain answers.
+    /// Reads the lint tables of the root manifest and of the binding crates and the parser crates among `packages`, the default levels and the groups of the compiler's lints from `rustc --edition <edition> -W help`, and Clippy's and rustdoc's groups from their own `-W help` ([`TOOL_HELP`]), with the lints that each group holds, each run in `root` so that the pinned toolchain answers.
     pub fn load(root: &Path, packages: &[Package]) -> Result<Self, String> {
         let manifest = read(&root.join("Cargo.toml"))?;
         let edition = toml_subset::value(&manifest, "workspace.package", "edition")
@@ -136,6 +138,8 @@ impl Guarded {
             .map_err(|problem| format!("`{}`: {problem}", process::display(&rustc)))?
             .into_iter()
             .collect();
+        let mut held = group_members(&help, "Lint groups provided by rustc:")
+            .map_err(|problem| format!("`{}`: {problem}", process::display(&rustc)))?;
         for (tool, program, args) in TOOL_HELP {
             let mut command = Command::new(program);
             command.args(args).current_dir(root);
@@ -147,37 +151,58 @@ impl Guarded {
                     String::from_utf8_lossy(&output.stderr)
                 ));
             }
+            let tool_help = String::from_utf8_lossy(&output.stdout);
             groups.extend(
-                tool_groups(&String::from_utf8_lossy(&output.stdout), tool)
+                tool_groups(&tool_help, tool)
+                    .map_err(|problem| format!("`{}`: {problem}", process::display(&command)))?,
+            );
+            held.extend(
+                group_members(&tool_help, "Lint groups loaded by this crate:")
                     .map_err(|problem| format!("`{}`: {problem}", process::display(&command)))?,
             );
         }
-        let mut tables = vec![(
-            "the root Cargo.toml".to_owned(),
-            lint_table(&manifest, "workspace.lints")
-                .map_err(|problem| format!("the root Cargo.toml: {problem}"))?,
-        )];
-        let mut allowed = BTreeMap::new();
+        for (alias, group) in GROUP_ALIASES {
+            if let Some(lints) = held.get(group).cloned() {
+                held.entry(alias.to_owned()).or_insert(lints);
+            }
+        }
+        let root_table = lint_table(&manifest, "workspace.lints")
+            .map_err(|problem| format!("the root Cargo.toml: {problem}"))?;
+        let mut tables = vec![("the root Cargo.toml".to_owned(), root_table.clone())];
+        let mut own = BTreeMap::new();
         for package in packages {
-            if policy::BINDING_CRATES.contains(&package.name.as_str()) {
+            let name = package.name.as_str();
+            let table = if policy::BINDING_CRATES.contains(&name)
+                || policy::PARSER_CRATES.contains(&name)
+            {
                 let path = package.folder.join("Cargo.toml");
                 let table = lint_table(&read(&path)?, "lints")
                     .map_err(|problem| format!("{}: {problem}", path.display()))?;
-                allowed.insert(package.name.clone(), allowed_in(&table, &groups));
-                tables.push((format!("the manifest of {}", package.name), table));
+                tables.push((format!("the manifest of {name}"), table.clone()));
+                table
             } else {
-                allowed.insert(package.name.clone(), allowed_in(&tables[0].1, &groups));
-            }
+                root_table.clone()
+            };
+            own.insert(package.name.clone(), table);
         }
-        Self::new(&tables, &defaults, edition, allowed)
+        let named = named_in(&tables, &groups);
+        let on_by_default: BTreeSet<String> = defaults.iter().cloned().collect();
+        let mut allowed = BTreeMap::new();
+        let mut off = BTreeMap::new();
+        for (name, table) in &own {
+            allowed.insert(name.clone(), allowed_in(table, &groups));
+            off.insert(name.clone(), off_in(table, &named, &on_by_default, &held));
+        }
+        Self::new(&tables, &defaults, edition, allowed, off)
     }
 
-    /// The guarded lints from the lint tables `tables` (each with where it comes from) and the lints that the compiler turns on by default, `defaults`. Fails if the list comes out empty.
+    /// The guarded lints from the lint tables `tables` (each with where it comes from) and the lints that the compiler turns on by default, `defaults`, with the lints that each member's table switches off, `allowed`, and those that are off in each member although a lint table names them, `off`. Fails if the list comes out empty.
     pub fn new(
         tables: &[(String, BTreeMap<String, Setting>)],
         defaults: &[String],
         edition: String,
         allowed: BTreeMap<String, BTreeSet<String>>,
+        off: BTreeMap<String, BTreeSet<String>>,
     ) -> Result<Self, String> {
         let from_tables: BTreeSet<&str> = tables
             .iter()
@@ -210,14 +235,25 @@ impl Guarded {
             lints,
             edition,
             allowed,
+            off,
         })
     }
 
     /// Describes the list for a person, in one line.
     pub fn summary(&self) -> String {
         let skipped: Vec<&str> = UNGUARDED.iter().map(|unguarded| unguarded.lint).collect();
+        let somewhere_off: BTreeSet<&str> =
+            self.off.values().flatten().map(String::as_str).collect();
+        let only_some = if somewhere_off.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "; judged only in the members whose lint table turns them on: {}",
+                somewhere_off.into_iter().collect::<Vec<_>>().join(", ")
+            )
+        };
         format!(
-            "lint audit: {} lints and groups to force-warn, {} that the lint tables set to warn or deny and {} more that rustc turns on by default for edition {}; not force-warned, because the compiler refuses them: {}",
+            "lint audit: {} lints and groups to force-warn, {} that the lint tables set to warn or deny and {} more that rustc turns on by default for edition {}{only_some}; not force-warned, because the compiler refuses them: {}",
             self.lints.len(),
             self.from_tables,
             self.from_compiler,
@@ -388,6 +424,42 @@ fn allowed_in(table: &BTreeMap<String, Setting>, groups: &BTreeSet<String>) -> B
         .collect()
 }
 
+/// The lints that a lint table names at `warn` or `deny`, among all `tables`, other than the groups of `groups`: the lints that the audit force-warns by name because some table turns them on, in every member alike.
+fn named_in(
+    tables: &[(String, BTreeMap<String, Setting>)],
+    groups: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    tables
+        .iter()
+        .flat_map(|(_, table)| table.iter())
+        .filter(|(lint, setting)| {
+            matches!(setting.level.as_str(), "warn" | "deny") && !groups.contains(*lint)
+        })
+        .map(|(lint, _)| lint.clone())
+        .collect()
+}
+
+/// The lints of `named` that are off in a member whose lint table is `table`: the table does not set them to `warn`, `deny` or `forbid`, sets no group that holds them (`held`, each group with its lints) to one of those, and the compiler does not turn them on by default (`on_by_default`). The audit force-warns every lint of `named` in every member, and leaves out its occurrences in a member where it is off, which nothing silences. A group that the table sets to `allow` is not modelled: a lint that the table turns on and such a group switches off again counts as on, and is judged, so that the audit errs on the side of failing.
+fn off_in(
+    table: &BTreeMap<String, Setting>,
+    named: &BTreeSet<String>,
+    on_by_default: &BTreeSet<String>,
+    held: &BTreeMap<String, BTreeSet<String>>,
+) -> BTreeSet<String> {
+    let turns_on = |setting: &Setting| matches!(setting.level.as_str(), "warn" | "deny" | "forbid");
+    named
+        .iter()
+        .filter(|lint| {
+            let by_name = table.get(*lint).is_some_and(turns_on);
+            let by_group = table.iter().any(|(group, setting)| {
+                turns_on(setting) && held.get(group).is_some_and(|lints| lints.contains(*lint))
+            });
+            !by_name && !by_group && !on_by_default.contains(*lint)
+        })
+        .cloned()
+        .collect()
+}
+
 /// The rows of the table under the line `title` in what `rustc -W help` prints, which has the columns `columns`: the lines between the line of dashes under the header and the next empty line. A missing table, header or line of dashes is an error; `what` names the table.
 fn help_table<'a>(
     help: &'a str,
@@ -475,6 +547,41 @@ fn group_names(help: &str, title: &str) -> Result<Vec<String>, String> {
             ));
         };
         groups.push(name.replace('-', "_"));
+    }
+    if groups.is_empty() {
+        return Err(format!(
+            "the table of lint groups (\"{title}\") lists no group"
+        ));
+    }
+    Ok(groups)
+}
+
+/// The lints that each group holds, from a table of lint groups of `-W help` under `title`, keyed by the group's name; names are written with `_` for `-`, as the compiler reports them. The sub-lints of a group are listed on its line, separated by commas. The group `warnings` holds none here: it stands for every lint that warns, and switches no lint on that is off. A line without both columns, a sub-lint that is not a lint's name, or a table without a group is an error.
+fn group_members(help: &str, title: &str) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
+    let mut groups = BTreeMap::new();
+    for line in help_table(help, title, &["name", "sub-lints"], "lint groups")? {
+        let line = line.trim();
+        let Some((name, lints)) = line.split_once(char::is_whitespace) else {
+            return Err(format!(
+                "cannot read the line `{line}` of the table of lint groups"
+            ));
+        };
+        let name = name.replace('-', "_");
+        let mut held = BTreeSet::new();
+        if name != "warnings" {
+            for lint in lints.split(',').map(str::trim) {
+                let lint_name = |c: char| {
+                    c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | ':')
+                };
+                if lint.is_empty() || !lint.chars().all(lint_name) {
+                    return Err(format!(
+                        "cannot read the lints of the group `{name}`: `{lint}` is not a lint's name"
+                    ));
+                }
+                held.insert(lint.replace('-', "_"));
+            }
+        }
+        groups.insert(name, held);
     }
     if groups.is_empty() {
         return Err(format!(
@@ -1029,7 +1136,14 @@ manual_clamp = "allow"
             ("binding".to_owned(), table(&[("unsafe_code", "deny")])),
         ];
         let defaults = compiler_defaults(HELP).unwrap();
-        let guarded = Guarded::new(&tables, &defaults, "2024".to_owned(), BTreeMap::new()).unwrap();
+        let guarded = Guarded::new(
+            &tables,
+            &defaults,
+            "2024".to_owned(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+        )
+        .unwrap();
         assert_eq!(
             guarded.lints,
             [
@@ -1054,12 +1168,172 @@ manual_clamp = "allow"
     }
 
     #[test]
+    fn reads_the_lints_that_each_group_holds() {
+        let rustc = group_members(HELP, "Lint groups provided by rustc:").unwrap();
+        assert_eq!(
+            rustc,
+            BTreeMap::from([
+                ("warnings".to_owned(), BTreeSet::new()),
+                (
+                    "nonstandard_style".to_owned(),
+                    BTreeSet::from([
+                        "non_camel_case_types".to_owned(),
+                        "non_snake_case".to_owned(),
+                        "non_upper_case_globals".to_owned()
+                    ])
+                ),
+            ])
+        );
+        let clippy_groups =
+            group_members(CLIPPY_HELP, "Lint groups loaded by this crate:").unwrap();
+        assert_eq!(
+            clippy_groups["clippy::all"],
+            BTreeSet::from([
+                "clippy::almost_complete_range".to_owned(),
+                "clippy::approx_constant".to_owned()
+            ])
+        );
+        let groups = "Lint groups loaded by this crate:\n\n  name  sub-lints\n  ----  ---------\n";
+        for (help, problem) in [
+            (
+                format!("{groups}  clippy::all\n"),
+                "cannot read the line `clippy::all`",
+            ),
+            (
+                format!("{groups}  clippy::all  clippy::a, , clippy::b\n"),
+                "`` is not a lint's name",
+            ),
+            (
+                format!("{groups}  clippy::all  all lints of Clippy\n"),
+                "`all lints of Clippy` is not a lint's name",
+            ),
+            (format!("{groups}\n"), "lists no group"),
+        ] {
+            let error = group_members(&help, "Lint groups loaded by this crate:").unwrap_err();
+            assert!(error.contains(problem), "{help:?}: {error}");
+        }
+        // The pinned toolchain's own: Clippy's default group holds none of the parser crates' lints, and its restriction group holds both.
+        let root = crate::workspace_root();
+        let output = Command::new("clippy-driver")
+            .args(["rustc", "-W", "help"])
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        let clippy_groups = group_members(
+            &String::from_utf8_lossy(&output.stdout),
+            "Lint groups loaded by this crate:",
+        )
+        .unwrap();
+        for lint in ["clippy::indexing_slicing", "clippy::string_slice"] {
+            assert!(!clippy_groups["clippy::default"].contains(lint), "{lint}");
+            assert!(
+                clippy_groups["clippy::restriction"].contains(lint),
+                "{lint}"
+            );
+        }
+        assert!(clippy_groups["clippy::default"].contains("clippy::disallowed_types"));
+    }
+
+    /// Required by the orchestrator's decision on CORE-L7: a lint that one member's table turns on is off in a member whose table neither names it nor turns on a group that holds it, unless the compiler turns it on by default.
+    #[test]
+    fn a_lint_named_by_one_table_is_off_where_nothing_turns_it_on() {
+        let workspace = table(&[
+            ("clippy::all", "warn"),
+            ("clippy::unwrap_used", "warn"),
+            ("unsafe_code", "forbid"),
+        ]);
+        let mut parser = workspace.clone();
+        parser.insert(
+            "clippy::indexing_slicing".to_owned(),
+            Setting {
+                level: "deny".to_owned(),
+                priority: 0,
+            },
+        );
+        let groups = BTreeSet::from(["clippy::all".to_owned(), "clippy::restriction".to_owned()]);
+        let tables = [
+            ("root".to_owned(), workspace.clone()),
+            ("parser".to_owned(), parser.clone()),
+        ];
+        let named = named_in(&tables, &groups);
+        assert_eq!(
+            named,
+            BTreeSet::from([
+                "clippy::indexing_slicing".to_owned(),
+                "clippy::unwrap_used".to_owned()
+            ])
+        );
+        let held = BTreeMap::from([
+            (
+                "clippy::all".to_owned(),
+                BTreeSet::from(["clippy::disallowed_types".to_owned()]),
+            ),
+            (
+                "clippy::restriction".to_owned(),
+                BTreeSet::from([
+                    "clippy::indexing_slicing".to_owned(),
+                    "clippy::unwrap_used".to_owned(),
+                ]),
+            ),
+        ]);
+        let defaults = BTreeSet::from(["unused_must_use".to_owned()]);
+        // The member whose table turns the lint on judges it; one whose table does not leaves it out.
+        assert!(off_in(&parser, &named, &defaults, &held).is_empty());
+        assert_eq!(
+            off_in(&workspace, &named, &defaults, &held),
+            BTreeSet::from(["clippy::indexing_slicing".to_owned()])
+        );
+        // Through a group that the table turns on, at any level that is not `allow`, the lint counts as on.
+        for level in ["warn", "deny", "forbid"] {
+            let mut grouped = workspace.clone();
+            grouped.insert(
+                "clippy::restriction".to_owned(),
+                Setting {
+                    level: level.to_owned(),
+                    priority: -1,
+                },
+            );
+            assert!(
+                off_in(&grouped, &named, &defaults, &held).is_empty(),
+                "{level}"
+            );
+        }
+        let mut allowed_group = workspace.clone();
+        allowed_group.insert(
+            "clippy::restriction".to_owned(),
+            Setting {
+                level: "allow".to_owned(),
+                priority: -1,
+            },
+        );
+        assert_eq!(
+            off_in(&allowed_group, &named, &defaults, &held),
+            BTreeSet::from(["clippy::indexing_slicing".to_owned()])
+        );
+        // Named at `allow` by the member's own table, it is off too; turned on by the compiler, it is on.
+        let mut allowed_by_name = workspace.clone();
+        allowed_by_name.insert(
+            "clippy::indexing_slicing".to_owned(),
+            Setting {
+                level: "allow".to_owned(),
+                priority: 0,
+            },
+        );
+        assert!(
+            off_in(&allowed_by_name, &named, &defaults, &held).contains("clippy::indexing_slicing")
+        );
+        let on_by_default = BTreeSet::from(["clippy::indexing_slicing".to_owned()]);
+        assert!(off_in(&workspace, &named, &on_by_default, &held).is_empty());
+    }
+
+    #[test]
     fn fails_when_nothing_is_left_to_force_warn() {
         let tables = [("root".to_owned(), table(&[("unsafe_code", "forbid")]))];
         let error = Guarded::new(
             &tables,
             &["warnings".to_owned()],
             "2024".to_owned(),
+            BTreeMap::new(),
             BTreeMap::new(),
         )
         .unwrap_err();
@@ -1137,6 +1411,8 @@ manual_clamp = "allow"
             ("Cargo.toml", "workspace.lints"),
             ("crates/bayan-ffi/Cargo.toml", "lints"),
             ("crates/bayan-wasm/Cargo.toml", "lints"),
+            ("crates/bayan-opc/Cargo.toml", "lints"),
+            ("crates/bayan-xml/Cargo.toml", "lints"),
         ] {
             let text = std::fs::read_to_string(root.join(manifest)).unwrap();
             for (lint, setting) in lint_table(&text, prefix).unwrap() {
@@ -1182,5 +1458,24 @@ manual_clamp = "allow"
         );
         assert_eq!(guarded.edition, "2024");
         assert!(guarded.allowed["bayan-units"].contains("clippy::manual_clamp"));
+        // The parser crates' two lints are force-warned in every member, and judged only in the parser crates (CORE-L7).
+        let parser_lints = BTreeSet::from([
+            "clippy::indexing_slicing".to_owned(),
+            "clippy::string_slice".to_owned(),
+        ]);
+        for lint in &parser_lints {
+            assert!(
+                force_warned.contains(lint.as_str()),
+                "`{lint}` is not force-warned"
+            );
+        }
+        for package in &packages {
+            let off = &guarded.off[&package.name];
+            if policy::PARSER_CRATES.contains(&package.name.as_str()) {
+                assert!(off.is_empty(), "{}: {off:?}", package.name);
+            } else {
+                assert_eq!(off, &parser_lints, "{}", package.name);
+            }
+        }
     }
 }

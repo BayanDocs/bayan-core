@@ -83,6 +83,7 @@ disallowed-types = [
   { path = "std::collections::HashSet", reason = "iteration order is random; use BTreeSet, or #[expect(clippy::disallowed_types, reason = \"...\")] where order cannot affect output (ADR-0005 §5)" },
 ]
 
-# Tests may unwrap and print; the `unwrap_used`, `print_stdout` and `print_stderr` lints (Cargo.toml) apply to everything else.
+# Tests may unwrap, print and index; the `unwrap_used`, `print_stdout` and `print_stderr` lints (Cargo.toml) and the parser crates' `indexing_slicing` (PARSER_LINTS in xtask/src/policy.rs) apply to everything else. Clippy has no such setting for the parser crates' `string_slice`, so their tests slice strings with `get`.
 allow-unwrap-in-tests = true
 allow-print-in-tests = true
+allow-indexing-slicing-in-tests = true

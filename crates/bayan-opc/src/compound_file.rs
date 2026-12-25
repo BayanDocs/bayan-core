@@ -70,7 +70,9 @@ impl CompoundEntry {
         self.size
     }
 
-    /// The class identifier (CLSID) of a storage, as the 16 bytes stored in the file; all zero when it has none.
+    /// The class identifier (CLSID) of a storage, as the 16 bytes stored in the file, in the order the file stores them; all zero when it has none.
+    ///
+    /// A class ID is a GUID, which a compound file stores with its first three fields as little-endian integers of 4, 2 and 2 bytes, followed by 8 bytes as they are ([MS-CFB] §2.6.1, [MS-DTYP] §2.3.4): the class ID written `{01234567-89AB-CDEF-0123-456789ABCDEF}` is stored as `67 45 23 01 AB 89 EF CD 01 23 45 67 89 AB CD EF`. A stream has none: [MS-CFB] requires its field to be all zero, and a stream whose field is not is read as if it were.
     pub fn class_id(&self) -> [u8; 16] {
         self.class_id
     }
@@ -135,7 +137,7 @@ impl<'a> CompoundFile<'a> {
                     CompoundEntryKind::Storage
                 },
                 size: if entry.is_stream() { entry.len() } else { 0 },
-                class_id: *entry.clsid().as_bytes(),
+                class_id: as_stored(*entry.clsid().as_bytes()),
             });
         }
         // The crate finds entries by name through an index that compares names without case; every entry must be found as itself, or two entries share a name and the listing and the lookup disagree.
@@ -146,12 +148,12 @@ impl<'a> CompoundFile<'a> {
             let same = found.name() == entry.name()
                 && found.is_stream() == (entry.kind == CompoundEntryKind::Stream)
                 && (!found.is_stream() || found.len() == entry.size)
-                && *found.clsid().as_bytes() == entry.class_id;
+                && as_stored(*found.clsid().as_bytes()) == entry.class_id;
             if !same {
                 return Err(CompoundFileError::DuplicateName.into());
             }
         }
-        let root_class_id = *inner.root_entry().clsid().as_bytes();
+        let root_class_id = as_stored(*inner.root_entry().clsid().as_bytes());
         Ok(CompoundFile {
             inner,
             entries,
@@ -166,7 +168,7 @@ impl<'a> CompoundFile<'a> {
         &self.entries
     }
 
-    /// The class identifier of the root storage.
+    /// The class identifier of the root storage, as the 16 bytes stored in the file, in the order [`CompoundEntry::class_id`] describes; all zero when it has none.
     pub fn root_class_id(&self) -> [u8; 16] {
         self.root_class_id
     }
@@ -218,6 +220,18 @@ impl<'a> CompoundFile<'a> {
         }
         Ok(data)
     }
+}
+
+/// The class ID that the crate hands out, `rfc_4122`, as the 16 bytes that the file stores ([`CompoundEntry::class_id`]).
+///
+/// The crate reads the three integer fields of a class ID, which the file stores little-endian, into a `uuid::Uuid`, whose bytes follow RFC 4122 with those fields big-endian; reversing the bytes of each field gives back the file's own. The conversion is written here, in safe code, and takes the crate's bytes only through `Uuid::as_bytes`, which returns them as they are: uuid's text formatting and its conversions hold the `unsafe` code that accepting uuid behind the crate assumes bayan-opc never runs (the owner's answer to open question 2 of pull request 17).
+fn as_stored(rfc_4122: [u8; 16]) -> [u8; 16] {
+    // The fields of a GUID: Data1 (four bytes), Data2 and Data3 (two each), and Data4 (eight).
+    let [a0, a1, a2, a3, b0, b1, c0, c1, data4 @ ..] = rfc_4122;
+    let [d0, d1, d2, d3, d4, d5, d6, d7] = data4;
+    [
+        a3, a2, a1, a0, b1, b0, c1, c0, d0, d1, d2, d3, d4, d5, d6, d7,
+    ]
 }
 
 /// Whether `name` is an entry name that cannot be misread: not empty, not `.` or `..`, and without the characters [MS-CFB] forbids (or a null character).
