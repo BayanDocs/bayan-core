@@ -61,6 +61,8 @@ pub struct ZipEntry {
     pub compressed_size: u32,
     /// The declared uncompressed size.
     pub uncompressed_size: u32,
+    /// The compressed and uncompressed sizes in the local header, if they are to differ from the declared ones, which the central directory holds.
+    pub local_sizes: Option<(u32, u32)>,
     /// The "version made by" field; its high byte is the host system (3 for Unix).
     pub version_made_by: u16,
     /// The external attributes; on Unix, the high half is the file mode.
@@ -95,6 +97,7 @@ impl ZipEntry {
             crc32: crc32(content),
             compressed_size: size,
             uncompressed_size: size,
+            local_sizes: None,
             version_made_by: 20,
             external_attributes: 0,
             disk: 0,
@@ -138,6 +141,8 @@ pub struct ZipLayout {
     pub directory_offset: Option<u32>,
     /// Whether to write ZIP64 end records, with the classic fields saturated.
     pub zip64: bool,
+    /// With `zip64`, whether the classic end record holds the real counts, size and offset instead of the markers, which bayan-opc accepts too.
+    pub zip64_classic_values: bool,
     /// Bytes between the central directory and the end records.
     pub gap: Vec<u8>,
     /// Bytes before the first local header, as another format's header in front of a package.
@@ -243,14 +248,14 @@ pub fn zip_with(entries: &[ZipEntry], layout: &ZipLayout) -> Vec<u8> {
     put32(&mut out, 0x0605_4b50);
     put16(&mut out, layout.disk);
     put16(&mut out, layout.directory_disk);
-    let declared = if layout.zip64 {
+    let declared = if layout.zip64 && !layout.zip64_classic_values {
         u16::MAX
     } else {
         layout.entries.unwrap_or(count)
     };
     put16(&mut out, declared);
     put16(&mut out, declared);
-    let (size, offset) = if layout.zip64 {
+    let (size, offset) = if layout.zip64 && !layout.zip64_classic_values {
         (u32::MAX, u32::MAX)
     } else {
         (
@@ -281,8 +286,11 @@ pub fn local_header(entry: &ZipEntry) -> Vec<u8> {
     put16(&mut out, 0); // time
     put16(&mut out, 0x21); // date: 1980-01-01
     put32(&mut out, entry.crc32);
-    put32(&mut out, entry.compressed_size);
-    put32(&mut out, entry.uncompressed_size);
+    let (compressed, uncompressed) = entry
+        .local_sizes
+        .unwrap_or((entry.compressed_size, entry.uncompressed_size));
+    put32(&mut out, compressed);
+    put32(&mut out, uncompressed);
     put16(&mut out, len16(local_name));
     put16(&mut out, len16(&entry.local_extra));
     out.extend_from_slice(local_name);

@@ -841,6 +841,75 @@ fn refuses_local_headers_that_disagree_with_the_central_directory() {
     );
 }
 
+// Where each entry is.
+
+/// Where the builder writes each item of `archive`, worked out from the lengths of what it writes rather than read from the archive: the offset of the item's local header (30 fixed bytes, the name, the ZIP64 extra field of 20 bytes if the item has one, and the item's own local extra fields) and the offset of its data, which the data descriptor, if any, follows.
+fn layout(archive: &Archive) -> Vec<(u64, u64)> {
+    let mut at = 0_usize;
+    let mut layout = Vec::new();
+    for item in &archive.items {
+        let name = item.local_name.as_deref().unwrap_or(&item.name).len();
+        let zip64 = if item.zip64 { 20 } else { 0 };
+        let data = at + 30 + name + zip64 + item.local_extra.len();
+        layout.push((u64::try_from(at).unwrap(), u64::try_from(data).unwrap()));
+        let descriptor = item.descriptor.map_or(0, |descriptor| {
+            let signature = if descriptor.signature { 4 } else { 0 };
+            let sizes = if descriptor.wide { 16 } else { 8 };
+            signature + 4 + sizes
+        });
+        at = data + item.stored.len() + descriptor;
+    }
+    layout
+}
+
+#[test]
+fn reports_where_each_entry_and_its_data_start() {
+    // Names of different lengths; an extra field in the first local header only, as Office pads its local headers, and one in the second entry's central directory header only, neither of which may move what the other header describes; a data descriptor after the second entry's data; and a stored entry after it.
+    let mut items = package_items();
+    items[0].local_extra = vec![0x20, 0xA2, 8, 0, 0x28, 0xA0, 4, 0, 0, 0, 0, 0];
+    items[1].central_extra = vec![0x34, 0x12, 4, 0, 1, 2, 3, 4];
+    items[1].descriptor = Some(Descriptor {
+        signature: true,
+        wide: false,
+    });
+    items.push(Item::stored("word/media/image1.png", b"\x89PNG"));
+    let archive = Archive::new(items);
+    let bytes = archive.build();
+    let zip = open_zip(&bytes).unwrap();
+    let layout = layout(&archive);
+    assert_eq!(zip.entries().len(), layout.len());
+    for (index, (entry, &(header, data))) in zip.entries().iter().zip(&layout).enumerate() {
+        assert_eq!(entry.header_offset(), header, "entry {index}");
+        assert_eq!(entry.data_offset(), data, "entry {index}");
+        let header = usize::try_from(header).unwrap();
+        assert_eq!(bytes[header..header + 4], [0x50, 0x4B, 0x03, 0x04]);
+        // The entry's stored data is exactly what lies there.
+        let start = usize::try_from(data).unwrap();
+        let length = usize::try_from(entry.compressed_size()).unwrap();
+        assert_eq!(zip.raw_data(index).unwrap(), &bytes[start..start + length]);
+    }
+}
+
+#[test]
+fn takes_a_local_header_offset_from_the_zip64_extra_field() {
+    // Every central directory header holds the marker 0xFFFFFFFF in its offset field and the offset itself in its ZIP64 extra field, so the second entry's offset, which is not 0, can come from there only.
+    let mut archive = Archive::new(package_items());
+    archive.zip64_end = true;
+    for item in &mut archive.items {
+        item.zip64 = true;
+    }
+    let bytes = archive.build();
+    let central = first_central_header(&bytes);
+    assert_eq!(bytes[central + 42..central + 46], [0xFF; 4]);
+    let zip = open_zip(&bytes).unwrap();
+    let layout = layout(&archive);
+    assert_ne!(layout[1].0, 0);
+    for (index, (entry, &(header, data))) in zip.entries().iter().zip(&layout).enumerate() {
+        assert_eq!(entry.header_offset(), header, "entry {index}");
+        assert_eq!(entry.data_offset(), data, "entry {index}");
+    }
+}
+
 // The end of the archive.
 
 #[test]
