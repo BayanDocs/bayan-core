@@ -4,10 +4,16 @@
 //!
 //! `cargo xtask sdk` and `cargo xtask wasm-package` therefore do two things:
 //!
-//! 1. They build the engine's library with rustc's `--remap-path-prefix` for each folder of the build machine that [`Kind`] lists, which replaces the folder at the start of every source path that rustc writes into its output with a fixed name such as `<cargo-home>` ([`remap_flags`]). Cargo's own `trim-paths` would do the same, but the pinned toolchain's Cargo offers it only on nightly. The flags must reach every crate of the build, the dependencies too, so they travel in `CARGO_ENCODED_RUSTFLAGS`, which the artifact commands set only for their own builds of the library, after the flags that Cargo would otherwise take from the environment ([`rustflags`] says how they combine with every other source of compiler flags).
-//! 2. They read every file they package and fail if one still holds the path of one of those folders, whatever wrote it there: rustc, a linker or a later tool ([`check_artifact`]).
+//! 1. They build the engine's library with rustc's `--remap-path-prefix` for each folder of the build machine that [`Kind`] lists, which replaces the folder at the start of every source path that rustc writes into its output with a fixed name such as `<cargo-home>` ([`remap_flags`]). Cargo's own `trim-paths` would do the same, but the pinned toolchain's Cargo offers it only on nightly. The flags must reach every crate compiled for the target, the dependencies too, so they travel in `CARGO_ENCODED_RUSTFLAGS`, which the artifact commands set only for their own builds of the library, after the flags that Cargo would otherwise take from the environment ([`rustflags`] says how they combine with every other source of compiler flags). Build scripts and procedural macros, which run on the build machine, are compiled without them, as before; the check below still covers what they write into an artifact.
+//! 2. They read every file they package and fail if one still holds the path of one of those folders, whatever wrote it there: rustc, a linker or a later tool ([`check_artifact`]). The check reads the bytes as they are stored, and compares with either separator, as UTF-8 and as UTF-16, ignoring the case of ASCII letters and of no others ([`leaks`]).
 //!
-//! What this does not cover: paths of other folders, such as the C compiler's or the system's (`/usr/lib/…`), which name tools, not the person who built, and the paths that the toolchain's own prebuilt libraries carry from the Rust project's machines, which are the same for everyone who uses that toolchain.
+//! What this does not cover:
+//!
+//! - paths of other folders, such as the C compiler's or the system's (`/usr/lib/…`), which name tools, not the person who built, and the paths that the toolchain's own prebuilt libraries carry from the Rust project's machines, which are the same for everyone who uses that toolchain;
+//! - on Windows, the 8.3 short name of a folder that is known by its long name, such as `C:\Users\RUNNER~1` for `C:\Users\runneradmin`, which Rust's standard library cannot work out without asking Windows itself (the other way round, a folder given by its short name is also looked for under its long name, as the file system resolves it);
+//! - text inside compressed data, such as compressed debug sections (ELF's `SHF_COMPRESSED` or `.zdebug_*`, Mach-O's `__zdebug_*`), because the check reads the bytes as they are stored; none of the artifacts has such sections today;
+//! - a folder's path written with letters outside ASCII in another case, or with doubled separators, as JSON, JavaScript and C escape a Windows path (`C:\\Users\\alice`); no file of the artifacts holds such text today;
+//! - Cargo settings other than compiler flags: [`rustflags`] says which settings of a machine's own Cargo configuration still reach the artifacts.
 
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
@@ -68,18 +74,20 @@ pub fn discover(checkout: &Path, build_dir: &Path) -> Vec<Folder> {
         std::env::var_os("RUSTUP_HOME"),
         checkout,
         build_dir,
+        |path| std::fs::canonicalize(path).ok(),
     )
 }
 
-/// The folders, from the home folder and the values of `CARGO_HOME` and `RUSTUP_HOME`.
+/// The folders, from the home folder and the values of `CARGO_HOME` and `RUSTUP_HOME`, with `resolve` standing for the file system (`std::fs::canonicalize`).
 ///
-/// Cargo and rustup find their homes as the `home` crate does: the variable, if it is set and not empty, taken from the folder where the program runs when it is relative (for the builds of the artifacts, the checkout), and otherwise `.cargo` or `.rustup` in the home folder. Each folder is listed as given and, if it differs, as the file system resolves it, so that a home folder reached through a symbolic link is found under both names. A folder without a name of its own, such as the root of the file system, is left out: looking for `/` would find every path.
+/// Cargo and rustup find their homes as the `home` crate does: the variable, if it is set and not empty, taken from the folder where the program runs when it is relative (for the builds of the artifacts, the checkout), and otherwise `.cargo` or `.rustup` in the home folder. Each folder is listed as given and, if it differs, as the file system resolves it, in its plain form ([`plain_form`]), so that a home folder reached through a symbolic link or a junction, or given by its 8.3 short name on Windows, is found under both names. A folder without a name of its own, such as the root of the file system, is left out: looking for `/` would find every path.
 fn folders_from(
     home: Option<PathBuf>,
     cargo_home: Option<OsString>,
     rustup_home: Option<OsString>,
     checkout: &Path,
     build_dir: &Path,
+    resolve: impl Fn(&Path) -> Option<PathBuf>,
 ) -> Vec<Folder> {
     let home = home.filter(|path| !path.as_os_str().is_empty());
     let tool_home = |variable: Option<OsString>, default: &str| match variable
@@ -101,10 +109,9 @@ fn folders_from(
         let Some(path) = path else {
             continue;
         };
-        // Windows resolves a path to its `\\?\` form, which rustc never sees and which holds the plain form anyway.
-        let resolved = std::fs::canonicalize(&path).ok().filter(|resolved| {
-            *resolved != path && !resolved.to_string_lossy().starts_with(r"\\?\")
-        });
+        let resolved = resolve(&path)
+            .map(|resolved| plain_form(&resolved))
+            .filter(|resolved| *resolved != path);
         for path in std::iter::once(path).chain(resolved) {
             let named = path
                 .components()
@@ -115,6 +122,34 @@ fn folders_from(
         }
     }
     folders
+}
+
+/// The plain form of an extended-length Windows path, the form that `std::fs::canonicalize` returns on Windows: `\\?\C:\…` becomes `C:\…`, and `\\?\UNC\server\share\…` becomes `\\server\share\…`, the forms in which Cargo, rustc and other tools write paths. Any other path stays as it is, also an extended-length one that has no plain form, such as `\\?\Volume{…}\…`. It works on the text, so that it does the same on every system and its tests run everywhere.
+fn plain_form(path: &Path) -> PathBuf {
+    let Some(text) = path.to_str() else {
+        return path.to_path_buf();
+    };
+    let Some(rest) = text.strip_prefix(r"\\?\") else {
+        return path.to_path_buf();
+    };
+    if let Some(share) = rest
+        .get(..4)
+        .filter(|unc| unc.eq_ignore_ascii_case(r"UNC\"))
+        .and_then(|_| rest.get(4..))
+    {
+        return PathBuf::from(format!(r"\\{share}"));
+    }
+    let mut chars = rest.chars();
+    let drive = chars
+        .next()
+        .is_some_and(|letter| letter.is_ascii_alphabetic())
+        && chars.next() == Some(':')
+        && matches!(chars.next(), None | Some('\\'));
+    if drive {
+        PathBuf::from(rest)
+    } else {
+        path.to_path_buf()
+    }
 }
 
 /// rustc's `--remap-path-prefix` for each folder, which replaces the folder at the start of a source path with its neutral name ([`Kind::neutral`]).
@@ -156,7 +191,7 @@ pub fn remap_flags(folders: &[Folder]) -> Result<Vec<String>, String> {
 ///
 /// # Errors
 ///
-/// Fails if neither variable is set and Cargo's configuration sets `rustflags` that these builds would then no longer apply, as far as xtask can see them: `CARGO_BUILD_RUSTFLAGS` and `CARGO_TARGET_<TRIPLE>_RUSTFLAGS` in `env`, and the repository's own Cargo configuration files (`configs`, each as its path relative to the root and its text). Neither the repository nor CI sets any; configuration files outside the repository, such as `~/.cargo/config.toml`, no longer apply to the artifacts unseen, so that a machine's own settings cannot change the bytes that ship.
+/// Fails if neither variable is set and Cargo's configuration sets `rustflags` that these builds would then no longer apply, as far as xtask can see them: `CARGO_BUILD_RUSTFLAGS` and `CARGO_TARGET_<TRIPLE>_RUSTFLAGS` in `env`, and the repository's own Cargo configuration files (`configs`, each as its path relative to the root and its text). Neither the repository nor CI sets any. The `rustflags` of configuration files outside the repository, such as `~/.cargo/config.toml`, no longer apply to these builds, without a word; every other setting of those files, such as `[profile.release]`, a target's `linker` or `[env]`, and the `CARGO_PROFILE_*` variables still apply, as they always did, so a machine's own Cargo settings can still change the bytes that ship; a path of one of the folders that they bring back still fails the check.
 pub fn rustflags(
     env: &[(String, String)],
     configs: &[(String, String)],
@@ -211,7 +246,7 @@ pub fn rustflags(
     Ok(flags.join("\u{1f}"))
 }
 
-/// The folders whose paths `bytes` holds, each with the number of times: as UTF-8 and as UTF-16 (little-endian), as Windows keeps some text, comparing ASCII letters in either case and `/` and `\` as the same, as Windows and its tools write paths in either form.
+/// The folders whose paths `bytes` holds, each with the number of times: as UTF-8 and as UTF-16 (little-endian), as Windows keeps some text, comparing ASCII letters in either case (letters outside ASCII must match exactly) and `/` and `\` as the same, as Windows and its tools write paths in either form. It reads the bytes as they are stored, so it cannot see into compressed data.
 pub fn leaks<'a>(bytes: &[u8], folders: &'a [Folder]) -> Vec<(&'a Folder, usize)> {
     let text = normalized(bytes);
     let mut needles: Vec<(usize, Vec<u8>)> = Vec::new();
@@ -554,6 +589,7 @@ mod tests {
             None,
             checkout,
             build,
+            unresolved,
         );
         assert!(
             found.contains(&folder(Kind::Home, "/home/alice")),
@@ -589,6 +625,7 @@ mod tests {
             Some(OsString::new()),
             checkout,
             build,
+            unresolved,
         );
         assert!(
             found.contains(&Folder {
@@ -606,6 +643,101 @@ mod tests {
         );
     }
 
+    /// A file system that resolves no path, so that each folder is listed only as given.
+    fn unresolved(_: &Path) -> Option<PathBuf> {
+        None
+    }
+
+    #[test]
+    fn windows_extended_length_paths_become_their_plain_form() {
+        // What std::fs::canonicalize returns on Windows, and the form in which Cargo, rustc and other tools write the same folder.
+        for (given, plain) in [
+            (r"\\?\C:\Users\alice", r"C:\Users\alice"),
+            (
+                r"\\?\d:\a\bayan-core\bayan-core",
+                r"d:\a\bayan-core\bayan-core",
+            ),
+            (r"\\?\C:\", r"C:\"),
+            (
+                r"\\?\UNC\server\share\home\alice",
+                r"\\server\share\home\alice",
+            ),
+            (r"\\?\unc\server\share", r"\\server\share"),
+            // Already plain, or with no plain form: as they are.
+            (r"C:\Users\alice", r"C:\Users\alice"),
+            ("/home/alice", "/home/alice"),
+            (
+                r"\\?\Volume{0123}\Users\alice",
+                r"\\?\Volume{0123}\Users\alice",
+            ),
+        ] {
+            assert_eq!(
+                plain_form(Path::new(given)),
+                PathBuf::from(plain),
+                "{given}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_folder_is_also_listed_under_the_name_the_file_system_resolves_it_to() {
+        // A home folder reached through a symbolic link, as the file system resolves it on Linux and macOS.
+        let found = folders_from(
+            Some(PathBuf::from("/home/alice")),
+            None,
+            None,
+            Path::new("/work/bayan-core"),
+            Path::new("/work/bayan-core/target"),
+            |path| (path == Path::new("/home/alice")).then(|| PathBuf::from("/data/home/alice")),
+        );
+        assert!(
+            found.contains(&folder(Kind::Home, "/home/alice")),
+            "{found:?}"
+        );
+        assert!(
+            found.contains(&folder(Kind::Home, "/data/home/alice")),
+            "{found:?}"
+        );
+        // On Windows: a home folder given by its 8.3 short name resolves to its long name, in the extended-length form that std::fs::canonicalize gives there, which is listed in its plain form.
+        let found = folders_from(
+            Some(PathBuf::from(r"C:\Users\ALICE~1")),
+            None,
+            None,
+            Path::new(r"D:\a\bayan-core\bayan-core"),
+            Path::new(r"D:\a\bayan-core\bayan-core\target"),
+            |path| {
+                let text = path.to_str()?;
+                Some(PathBuf::from(format!(
+                    r"\\?\{}",
+                    text.replace("ALICE~1", "alice")
+                )))
+            },
+        );
+        assert!(
+            found.contains(&folder(Kind::Home, r"C:\Users\ALICE~1")),
+            "{found:?}"
+        );
+        assert!(
+            found.contains(&folder(Kind::Home, r"C:\Users\alice")),
+            "{found:?}"
+        );
+        // A folder that resolves to itself, such as the checkout here, is listed once, and no extended-length form is listed.
+        assert_eq!(
+            found
+                .iter()
+                .filter(|item| item.kind == Kind::Checkout)
+                .count(),
+            1,
+            "{found:?}"
+        );
+        assert!(
+            found
+                .iter()
+                .all(|item| !item.path.to_string_lossy().starts_with(r"\\?\")),
+            "{found:?}"
+        );
+    }
+
     #[test]
     fn the_root_of_the_file_system_is_never_a_folder_to_look_for() {
         // Looking for `/` would find every path, so a home folder at the root is left out; the homes below it stay.
@@ -615,6 +747,7 @@ mod tests {
             None,
             Path::new("/work/bayan-core"),
             Path::new("/work/bayan-core/target"),
+            unresolved,
         );
         assert!(
             found.iter().all(|item| item.kind != Kind::Home),
@@ -633,6 +766,7 @@ mod tests {
             None,
             Path::new("/work/bayan-core"),
             Path::new("/work/bayan-core/target"),
+            unresolved,
         );
         assert!(
             found
