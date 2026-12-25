@@ -5,6 +5,8 @@
 //! The walk reads only the fixed fields that it needs, from the structures that bayan-opc has already checked, and compares what it finds with bayan-opc's view: it must reach every entry exactly where bayan-opc found the entry's local header ([`ZipEntry::header_offset`], the offset that the entry's central directory header gives), and that local header must end exactly where bayan-opc found the entry's data ([`ZipEntry::data_offset`]); every entry must be reached once. A local header that no central directory header points to, such as a fake one whose name runs over hidden bytes up to a real entry's data, is never taken for an entry. Where it cannot account for a byte, it refuses the file.
 //!
 //! The extra fields of every local header and every central directory header, which hold any bytes a writer chooses inside the structures that the walk accounts for, are judged by [`extra_fields`]: only Office's padding, in a local header and in the form its specification gives.
+//!
+//! A data descriptor's sizes must be as wide as its local header calls for: 8 bytes after ZIP64 information, which the check refuses, and 4 bytes otherwise (APPNOTE 4.3.9 and 4.3.9.2). bayan-opc reads the other width too, because some tools write it, and the walk reads descriptors as bayan-opc does to account for their bytes; but a reader that follows the local header would read such a descriptor otherwise and look for the next header elsewhere, so the check refuses it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -50,7 +52,7 @@ pub fn check(bytes: &[u8], zip: &ZipArchive<'_>, reasons: &mut BTreeSet<Rejectio
     }
     // Every local header is judged, also where the walk stopped before it.
     for entry in zip.entries() {
-        if local_extra_fields(bytes, entry, reasons).is_none() {
+        if local_header(bytes, entry, reasons).is_none() {
             reasons.insert(Rejection::BytesOutsidePackage);
         }
     }
@@ -153,17 +155,21 @@ fn central_header(
     extra_end.checked_add(comment)
 }
 
-/// Adds the reasons to refuse the extra fields of `entry`'s local header, which bayan-opc found at [`ZipEntry::header_offset`] and whose extra fields end where it found the entry's data. `None` if the header's fields are not there, which cannot be for a header that bayan-opc read.
-fn local_extra_fields(
-    bytes: &[u8],
-    entry: &ZipEntry,
-    reasons: &mut BTreeSet<Rejection>,
-) -> Option<()> {
+/// Adds the reasons to refuse `entry`'s local header, which bayan-opc found at [`ZipEntry::header_offset`]: for its extra fields, which end where bayan-opc found the entry's data, and, if the header announces a data descriptor, for the width of the descriptor's sizes after the data. `None` if a field is not there, which cannot be for a header and a descriptor that bayan-opc read.
+fn local_header(bytes: &[u8], entry: &ZipEntry, reasons: &mut BTreeSet<Rejection>) -> Option<()> {
     let at = usize::try_from(entry.header_offset()).ok()?;
+    let flags = u16_at(bytes, at, 6)?;
     let name = usize::from(u16_at(bytes, at, 26)?);
     let extra_start = at.checked_add(LOCAL_HEADER_SIZE)?.checked_add(name)?;
-    let extra_end = usize::try_from(entry.data_offset()).ok()?;
-    extra_fields::check(bytes.get(extra_start..extra_end)?, Header::Local, reasons);
+    let data_start = usize::try_from(entry.data_offset()).ok()?;
+    let extra = bytes.get(extra_start..data_start)?;
+    extra_fields::check(extra, Header::Local, reasons);
+    if flags & HAS_DATA_DESCRIPTOR != 0 {
+        let data_end = data_start.checked_add(usize::try_from(entry.compressed_size()).ok()?)?;
+        if !descriptor(bytes, data_end, entry, zip64_extra(extra).is_some())?.expected_width {
+            reasons.insert(Rejection::DescriptorWidth);
+        }
+    }
     Some(())
 }
 
@@ -217,11 +223,10 @@ fn entry_at(bytes: &[u8], entry: &ZipEntry, at: usize) -> Option<usize> {
         return Some(data_end);
     }
     let zip64 = zip64_extra(bytes.get(extra_start..data_start)?).is_some();
-    let length = descriptor_length(bytes, data_end, entry, zip64)?;
-    data_end.checked_add(length)
+    data_end.checked_add(descriptor(bytes, data_end, entry, zip64)?.length)
 }
 
-/// The data of the ZIP64 extra field among the extra fields `extra`, if they hold one. In a local header, it makes the data descriptor's sizes 8 bytes wide.
+/// The data of the ZIP64 extra field among the extra fields `extra`, if they hold one, read as bayan-opc reads it. In a local header, it makes the data descriptor's sizes 8 bytes wide (APPNOTE 4.3.9.2).
 fn zip64_extra(extra: &[u8]) -> Option<&[u8]> {
     let mut at = 0_usize;
     while let (Some(id), Some(size)) = (u16_at(extra, at, 0), u16_at(extra, at, 2)) {
@@ -235,13 +240,16 @@ fn zip64_extra(extra: &[u8]) -> Option<&[u8]> {
     None
 }
 
-/// The length of the data descriptor at `at`, read in the order bayan-opc reads it: the expected width of its sizes first (8 bytes with a ZIP64 extra field, else 4), with a signature before it first, and its values equal to the central directory's.
-fn descriptor_length(
-    bytes: &[u8],
-    at: usize,
-    entry: &bayan_opc::zip::ZipEntry,
-    zip64: bool,
-) -> Option<usize> {
+/// A data descriptor as bayan-opc reads it.
+struct Descriptor {
+    /// Its length, the signature included.
+    length: usize,
+    /// Whether its sizes are as wide as the local header calls for.
+    expected_width: bool,
+}
+
+/// The data descriptor at `at`, read in the order bayan-opc reads it: with the width of its sizes that the local header calls for first (8 bytes with a ZIP64 extra field, else 4; APPNOTE 4.3.9 and 4.3.9.2), then with the other width, which bayan-opc reads too because some tools write it, each with a signature before it first, and its values equal to the central directory's.
+fn descriptor(bytes: &[u8], at: usize, entry: &ZipEntry, zip64: bool) -> Option<Descriptor> {
     let widths: [usize; 2] = if zip64 { [8, 4] } else { [4, 8] };
     let size_at = |offset: usize, width: usize| -> Option<u64> {
         if width == 8 {
@@ -255,12 +263,19 @@ fn descriptor_length(
             && size_at(start + 4, width) == Some(entry.compressed_size())
             && size_at(start + 4 + width, width) == Some(entry.uncompressed_size())
     };
-    for width in widths {
+    for (index, width) in widths.into_iter().enumerate() {
+        let expected_width = index == 0;
         if u32_at(bytes, at, 0) == Some(DATA_DESCRIPTOR) && matches(4, width) {
-            return Some(4 + 4 + 2 * width);
+            return Some(Descriptor {
+                length: 4 + 4 + 2 * width,
+                expected_width,
+            });
         }
         if matches(0, width) {
-            return Some(4 + 2 * width);
+            return Some(Descriptor {
+                length: 4 + 2 * width,
+                expected_width,
+            });
         }
     }
     None

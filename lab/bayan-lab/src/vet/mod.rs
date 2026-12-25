@@ -6,7 +6,7 @@
 //!
 //! What it refuses, by rule (each reason is one [`Rejection`], from a fixed list of messages that never quote a document):
 //!
-//! - **Bytes outside the package** ([`container`]): the first local file header must be at offset 0, the entries must follow one another without a gap up to the central directory, the central directory must run without a gap up to the end records, and the end records must end the file. ZIP comments, a central directory signature and ZIP64 extensible data, which hold any bytes and which no `.docx` needs, are refused too, and so are ZIP64 end records, which no package within the check's limits needs.
+//! - **Bytes outside the package** ([`container`]): the first local file header must be at offset 0, the entries must follow one another without a gap up to the central directory, the central directory must run without a gap up to the end records, and the end records must end the file. ZIP comments, a central directory signature and ZIP64 extensible data, which hold any bytes and which no `.docx` needs, are refused too, and so are ZIP64 end records, which no package within the check's limits needs, and data descriptors whose sizes are not as wide as their local headers call for.
 //! - **ZIP extra fields** ([`extra_fields`]): in local and central directory headers alike, only Office's padding, in a local header and holding exactly what its specification gives; every other kind of extra field, ZIP64 information included, which no document within the check's limits needs, and bytes that form no field, are refused.
 //! - **What the scanner refuses**: a file larger than the limit, an OLE compound file, a package that bayan-opc refuses, a template, a macro-enabled document, a main part that is not WordprocessingML, a part that bayan-xml refuses.
 //! - **Parts and relationships** ([`kinds`]): every ZIP entry must be a part (or the content types stream, or a folder), every part must have a content type that the check knows to be inert, and every relationship, in every relationships part, must be internal, of a type that the check knows to be inert, and must name a part; a relationships part may hold nothing but its relationships, because bayan-opc does not read what an extension there holds, and Word, which applies Markup Compatibility first, may find relationships in one. Because Word finds parts by their relationships, not by their content types, a part that the check does not read must begin like a picture of the format that its content type declares, a relationship of a kind that Word reads as XML must lead to a part that the check reads, and a picture relationship must lead to a picture. Macros and VBA, embedded and linked objects, ActiveX controls, altChunk, embedded fonts, digital signatures, add-ins, printer settings, mail-merge data, subdocuments and frames, SVG pictures, metafiles (EMF and WMF), BMP and TIFF pictures and every unknown kind fall here.
@@ -75,6 +75,8 @@ pub enum Rejection {
     UnacceptedExtraField,
     /// Office's padding with other contents than its specification allows.
     ExtraFieldContents,
+    /// A data descriptor whose sizes are not as wide as its local header calls for: 8 bytes after ZIP64 information, 4 bytes otherwise.
+    DescriptorWidth,
     /// A ZIP entry that is not a part of the package.
     EntryNotPart,
     /// A part of a kind the check does not know to be inert.
@@ -169,6 +171,7 @@ impl Rejection {
             Self::Zip64EndRecords,
             Self::UnacceptedExtraField,
             Self::ExtraFieldContents,
+            Self::DescriptorWidth,
             Self::EntryNotPart,
             Self::UnacceptedPart,
             Self::NotAPicture,
@@ -257,6 +260,9 @@ impl Rejection {
             }
             Self::ExtraFieldContents => {
                 "Office's padding (a ZIP extra field) with other contents than its specification allows: bytes besides its signature, its length and zeros"
+            }
+            Self::DescriptorWidth => {
+                "a data descriptor whose sizes are not as wide as its local header calls for (8 bytes after ZIP64 information, 4 bytes otherwise), which a reader that follows the local header reads otherwise"
             }
             Self::EntryNotPart => "a ZIP entry that is not a part of the package",
             Self::UnacceptedPart => "a part of a kind that the check does not know to be inert",

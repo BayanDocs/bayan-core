@@ -419,6 +419,54 @@ fn structures_that_hold_free_form_bytes() {
     );
 }
 
+/// A data descriptor for `entry`: the signature if `signature`, then the checksum and both sizes, each `width` bytes wide.
+fn data_descriptor(entry: &ZipEntry, signature: bool, width: usize) -> Vec<u8> {
+    let mut descriptor = Vec::new();
+    if signature {
+        descriptor.extend_from_slice(&0x0807_4b50_u32.to_le_bytes());
+    }
+    descriptor.extend_from_slice(&entry.crc32.to_le_bytes());
+    for size in [entry.compressed_size, entry.uncompressed_size] {
+        descriptor.extend_from_slice(&u64::from(size).to_le_bytes()[..width]);
+    }
+    descriptor
+}
+
+#[test]
+fn a_data_descriptor_is_as_wide_as_its_local_header_calls_for() {
+    // A data descriptor's sizes are 4 bytes wide, and 8 where the local header has ZIP64 information (APPNOTE 4.3.9 and 4.3.9.2). bayan-opc reads the other width too, as some tools write it, but a reader that follows the local header reads such a descriptor otherwise and looks for the next header elsewhere.
+    for signature in [true, false] {
+        // 8-byte sizes after a local header without ZIP64 information.
+        let bytes = with_entry_changed(1, |entry| {
+            entry.flags |= 0x0008;
+            let descriptor = data_descriptor(entry, signature, 8);
+            entry.descriptor = Some(descriptor);
+        });
+        scan(&bytes, &Limits::DEFAULT).unwrap();
+        assert_refused_only(&bytes, Rejection::DescriptorWidth);
+        // 4-byte sizes after a local header with ZIP64 information, which is refused for itself too.
+        let bytes = with_entry_changed(1, |entry| {
+            entry.flags |= 0x0008;
+            entry.local_sizes = Some((u32::MAX, u32::MAX));
+            entry.local_extra = zip64_field(&[0, 0]);
+            let descriptor = data_descriptor(entry, signature, 4);
+            entry.descriptor = Some(descriptor);
+        });
+        scan(&bytes, &Limits::DEFAULT).unwrap();
+        assert_eq!(
+            reasons(&bytes),
+            BTreeSet::from([Rejection::UnacceptedExtraField, Rejection::DescriptorWidth])
+        );
+        // The width that the local header calls for.
+        let bytes = with_entry_changed(1, |entry| {
+            entry.flags |= 0x0008;
+            let descriptor = data_descriptor(entry, signature, 4);
+            entry.descriptor = Some(descriptor);
+        });
+        assert_accepted(&bytes);
+    }
+}
+
 #[test]
 fn zip64_end_records_are_refused() {
     // The ZIP64 end-of-central-directory record and its locator, which an archive needs only for more than 65,535 entries or a central directory beyond 4 GiB (APPNOTE 4.3.14 and 4.3.15; ECMA-376 Part 2 Annex B, Table B.1: "used only when needed"): with the markers in the classic end record, and with the real values there, which bayan-opc accepts too.
