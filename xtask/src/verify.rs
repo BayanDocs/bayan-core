@@ -1447,7 +1447,7 @@ mod tests {
         );
     }
 
-    /// A workflow that runs on every pull request, without a path filter, can hold a required check of `main`'s ruleset (docs/scripts/github-settings.py requires only such jobs: verify.yml's, artifacts.yml's, codeql.yml's upload jobs and the jobs of the workflows that every BayanDocs repository shares), and the merge queue waits for every required check on the commit it is about to merge, so it must run there too (AGENTS.md, "Workflow conventions"; the review of 2026-10-27, finding H1, and of 2026-11-20, finding L12).
+    /// A workflow that runs on every pull request, without a path filter, can hold a required check of `main`'s ruleset (docs/scripts/github-settings.py requires only such jobs: verify.yml's, artifacts.yml's, codeql.yml's upload jobs and the jobs of the workflows that every BayanDocs repository shares, and, once the owner applies it after CORE-015, fuzz.yml's, which decides inside its job whether to fuzz), and the merge queue waits for every required check on the commit it is about to merge, so it must run there too (AGENTS.md, "Workflow conventions"; the review of 2026-10-27, finding H1, and of 2026-11-20, findings L12 and L13).
     #[test]
     fn the_workflows_with_required_checks_run_in_the_merge_queue() {
         let mut every_pull_request = Vec::new();
@@ -1469,6 +1469,7 @@ mod tests {
                 "artifacts.yml",
                 "codeql.yml",
                 "dco.yml",
+                "fuzz.yml",
                 "reuse.yml",
                 "supply-chain.yml",
                 "verify.yml",

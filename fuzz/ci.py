@@ -9,6 +9,8 @@ Usage, from anywhere in the repository, after `cargo +nightly-2026-12-23 fuzz bu
       Runs each target for N seconds times its share (TARGETS below), J at a time (default 4), from its seeds and its corpus in WORK/corpus/<target>/, where it adds what it finds. --all leaves out a parked target (TARGETS) and lists it as parked; a target named on the command line runs, parked or not. WORK is this folder unless given, so that the corpora and artifacts are where cargo-fuzz keeps them. Inputs that crash, time out, run out of memory or leak go to WORK/artifacts/<target>/, each target's output to WORK/logs/<target>.log. Exits with 1 if any target failed.
   python3 -I fuzz/ci.py minimize [--work WORK] [--jobs J] (--all | TARGET ...)
       Keeps only the inputs of each corpus that its coverage needs (libFuzzer's -merge=1), and reports that coverage.
+  python3 -I fuzz/ci.py decide
+      In GitHub Actions, before anything of this workspace is built: decides whether the run fuzzes (CORE-015), from the event that GITHUB_EVENT_NAME and GITHUB_EVENT_PATH describe and the Git history of the checkout. A scheduled or manual run always fuzzes; a pull request or a merge group fuzzes when it changes a path of FUZZED_PATHS below, or when that cannot be told for certain. Writes the step output fuzz=true or fuzz=false and says in the job log and the job summary what it compared and why it decided so, naming only commit IDs and entries of FUZZED_PATHS, never a file name. Exits with 1 for an event that the workflow does not handle.
 
 Both run and minimize print a Markdown table, and add it to the job summary when GITHUB_STEP_SUMMARY is set. Neither prints anything of a target's output, in which libFuzzer writes the input that failed: in GitHub Actions the job log and the summary are public, and such an input can disclose a vulnerability (README.md, "When a run fails"). Of a target that failed, they show only the kind of failure (crash, timeout, out of memory or leak), in GitHub Actions also as an annotation, and elsewhere also where its log and inputs are. Needs Python 3.11 or later (for tomllib) and nothing outside its standard library. It runs the targets that cargo-fuzz built for x86_64-unknown-linux-gnu, so Linux on x86-64 only. The tests are in test_ci.py next to this file.
 """
@@ -1134,11 +1136,205 @@ def selected(arguments: argparse.Namespace) -> List[str]:
     return [name for name in TARGETS if name in arguments.targets]
 
 
+# The paths that can change what the fuzz targets build, read or run (CORE-015). `decide` fuzzes a pull request or a merge group only if it changes one of them, or if it cannot tell; scheduled and manual runs always fuzz. A folder ends with a slash and holds everything below it; any other entry is one file. test_ci.py keeps the list complete: every crate that the targets build from a folder of this repository, directly or through another, every folder from which `seeds` reads, every file that the gate's DATA_FILES lists for those crates and every file that this workspace compiles in from elsewhere must lie in it.
+FUZZED_PATHS = (
+    # The crates that the targets build from folders of this repository.
+    "crates/bayan-crdt/",
+    "crates/bayan-engine/",
+    "crates/bayan-opc/",
+    "crates/bayan-units/",
+    "crates/bayan-xml/",
+    "lab/bayan-lab/",
+    "lab/bayan-lab-compare/",
+    "lab/bayan-lab-layout/",
+    # The sample layouts, which the seeds of layout_json and layout_compare come from and bayan-lab-layout's tests compile in.
+    "lab/schema/samples/",
+    # This workspace: the targets, their harness, ci.py, the dictionaries, Cargo.lock and deny.toml.
+    "fuzz/",
+    # The crates take their dependencies' versions, their lints and their settings from the root manifest, and Cargo reads .cargo/config.toml when it builds them.
+    "Cargo.toml",
+    ".cargo/",
+    # Clippy lints this workspace with the stable toolchain that rust-toolchain.toml pins, and with the root clippy.toml.
+    "clippy.toml",
+    "rust-toolchain.toml",
+    # The workflow that runs all of this.
+    ".github/workflows/fuzz.yml",
+    # The bytes that a checkout writes for the files below the folder of a .gitattributes, the seeds among them; one in a folder above a fuzzed path counts too (fuzzed_entry).
+    ".gitattributes",
+)
+
+# What `decide` writes as its step output `fuzz` when nothing is to be fuzzed; any other value, or none, fuzzes (the workflow's conditions are `steps.decide.outputs.fuzz != 'false'`).
+NOTHING_TO_FUZZ = "false"
+
+# A Git object ID: a SHA-1 or a SHA-256, in lowercase hexadecimal.
+OBJECT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
+
+def fuzzed_entry(name: bytes) -> Optional[str]:
+    """The entry of FUZZED_PATHS that a path changes, given as Git writes it (from the root, with a slash between folders), if any; a `.gitattributes` in a folder above a fuzzed path gives `.gitattributes`."""
+    for entry in FUZZED_PATHS:
+        path = entry.encode()
+        if name == path or (path.endswith(b"/") and name.startswith(path)):
+            return entry
+    folder, _, file = name.rpartition(b"/")
+    if file == b".gitattributes" and any(entry.encode().startswith(folder + b"/") for entry in FUZZED_PATHS):
+        return ".gitattributes"
+    return None
+
+
+class UnhandledEvent(Exception):
+    """An event that the fuzzing workflow does not handle, which fails the job."""
+
+
+class Unsure(Exception):
+    """Why `decide` cannot tell whether a fuzzed path changed: a sentence that names commit IDs and Git's commands at most, never a file name or anything else that Git or the event wrote."""
+
+
+@dataclasses.dataclass
+class Decision:
+    """What `decide` found: whether to fuzz, and the sentences that say what it compared and why, which name commit IDs, counts and entries of FUZZED_PATHS only."""
+
+    fuzz: bool
+    lines: List[str]
+
+
+def git(repository: Path, *arguments: str) -> Tuple[int, bytes]:
+    """Runs `git <arguments>` in `repository` and returns its exit code and its standard output. Both of its outputs are captured and never shown: Git writes file names, which a pull request chooses and which can hold a line feed and a workflow command that the runner would obey."""
+    command = ["git", "-C", str(repository), *arguments]
+    try:
+        process = subprocess.run(command, capture_output=True, check=False, env=dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C"))
+    except OSError as error:
+        raise Unsure(f"`git {arguments[0]}` could not be started") from error
+    return process.returncode, process.stdout
+
+
+def git_output(repository: Path, *arguments: str) -> bytes:
+    """The standard output of a Git command that must succeed."""
+    code, output = git(repository, *arguments)
+    if code != 0:
+        raise Unsure(f"`git {arguments[0]}` failed with exit code {code}")
+    return output
+
+
+def commit_ids(output: bytes) -> List[str]:
+    """The object IDs that a Git command wrote, separated by white space, each checked."""
+    ids = output.decode("ascii", errors="replace").split()
+    if not ids or not all(OBJECT_ID.fullmatch(value) for value in ids):
+        raise Unsure("Git wrote something that is not an object ID")
+    return ids
+
+
+def event_id(event: object, *keys: str) -> str:
+    """The object ID at `keys` in the event, checked."""
+    value = event
+    for key in keys:
+        value = value.get(key) if isinstance(value, dict) else None
+    field = ".".join(keys)
+    if not isinstance(value, str) or not OBJECT_ID.fullmatch(value):
+        raise Unsure(f"the event's {field} is not an object ID")
+    return value
+
+
+def require_commit(repository: Path, commit: str) -> None:
+    """Fails unless the checkout holds `commit` (an object ID already checked)."""
+    code, output = git(repository, "cat-file", "-t", commit)
+    if code != 0 or output.strip() != b"commit":
+        raise Unsure(f"the checkout does not hold the commit {commit} (`git cat-file` failed or found no commit)")
+
+
+def require_ancestor(repository: Path, ancestor: str, descendant: str, what: str) -> None:
+    """Fails unless `ancestor` is an ancestor of `descendant`, or the same commit."""
+    code, _ = git(repository, "merge-base", "--is-ancestor", ancestor, descendant)
+    if code == 1:
+        raise Unsure(what)
+    if code != 0:
+        raise Unsure(f"`git merge-base` failed with exit code {code}")
+
+
+def compared(repository: Path, event_name: str, event: object) -> Tuple[str, str, str]:
+    """The two commits whose difference decides, with a sentence that says what they are, after checking that the checkout and the event agree: for a pull request, the merge base of its head and its base and its head, in a checkout that is GitHub's merge commit of the two; for a merge group, its base commit and its head, which the checkout must be."""
+    if event_name == "pull_request":
+        base = event_id(event, "pull_request", "base", "sha")
+        head = event_id(event, "pull_request", "head", "sha")
+    else:
+        base = event_id(event, "merge_group", "base_sha")
+        head = event_id(event, "merge_group", "head_sha")
+    for commit in (base, head):
+        require_commit(repository, commit)
+    # The commit that the job checked out, with its parents.
+    head_commit = commit_ids(git_output(repository, "rev-list", "--parents", "--max-count=1", "HEAD"))
+    if event_name == "pull_request":
+        # GitHub's merge commit of the pull request: the base branch first, the pull request's head second.
+        if len(head_commit) != 3 or head_commit[2] != head:
+            raise Unsure(f"the checkout {head_commit[0]} is not a merge commit whose second parent is the pull request's head {head}")
+        require_ancestor(repository, base, head_commit[0], f"the pull request's base {base} is not an ancestor of the checkout {head_commit[0]}")
+        code, output = git(repository, "merge-base", base, head)
+        if code == 1:
+            raise Unsure(f"the pull request's base {base} and head {head} have no common ancestor")
+        if code != 0:
+            raise Unsure(f"`git merge-base` failed with exit code {code}")
+        merge_base = commit_ids(output)[0]
+        return merge_base, head, f"the pull request's head {head} with the merge base {merge_base} of its head and its base {base}"
+    if head_commit[0] != head:
+        raise Unsure(f"the checkout {head_commit[0]} is not the merge group's head {head}")
+    require_ancestor(repository, base, head, f"the merge group's base {base} is not an ancestor of its head {head}")
+    return base, head, f"the merge group's head {head} with its base {base}"
+
+
+def decide(event_name: Optional[str], event_path: Optional[str], repository: Path = REPOSITORY) -> Decision:
+    """Whether this run of the fuzzing workflow fuzzes (CORE-015). Scheduled and manual runs always do. A pull request or a merge group does when it changes a fuzzed path (FUZZED_PATHS), and also whenever this cannot be told for certain, which it says with the reason ("fail closed"): only a comparison that ran to its end and found no fuzzed path among the changed files gives "nothing to fuzz". Raises UnhandledEvent for an event that the workflow does not handle."""
+    if event_name in ("schedule", "workflow_dispatch"):
+        kind = "scheduled" if event_name == "schedule" else "manual"
+        return Decision(True, [f"A {kind} run fuzzes every target that is not parked, whatever changed."])
+    if event_name not in ("pull_request", "merge_group"):
+        raise UnhandledEvent
+    unsure = "Could not tell whether a fuzzed path changed, so every target that is not parked is fuzzed: "
+    try:
+        try:
+            if not event_path:
+                raise Unsure("GITHUB_EVENT_PATH names no event file")
+            event = json.loads(Path(event_path).read_bytes())
+        except (OSError, ValueError) as error:
+            raise Unsure("the event file could not be read") from error
+        old, new, what = compared(repository, event_name, event)
+        # Every path that differs, each as Git writes it, without quoting (-z); a rename or a copy counts as the paths on both sides (--no-renames), and no driver of .gitattributes runs.
+        names = [name for name in git_output(repository, "diff", "--no-renames", "--no-ext-diff", "--no-textconv", "--name-only", "-z", old, new, "--").split(b"\0") if name]
+    except Unsure as reason:
+        return Decision(True, [unsure + str(reason) + "."])
+    except Exception as error:
+        # Any other failure fuzzes too, and only its type is shown: its message could quote a file name.
+        return Decision(True, [unsure + f"ci.py failed unexpectedly ({type(error).__name__})."])
+    matched = sorted({entry for entry in map(fuzzed_entry, names) if entry})
+    changed = f"{len(names):,} {'path differs' if len(names) == 1 else 'paths differ'}"
+    lines = [f"Compared {what}: {changed}."]
+    if matched:
+        lines.append(f"Fuzzing every target that is not parked, because the change reaches the fuzzed paths {', '.join(f'`{entry}`' for entry in matched)} (FUZZED_PATHS in fuzz/ci.py).")
+        return Decision(True, lines)
+    lines.append("Nothing to fuzz: none of them is a fuzzed path (FUZZED_PATHS in fuzz/ci.py), so the later steps are skipped and the job passes.")
+    return Decision(False, lines)
+
+
+def report_decision(decision: Decision) -> None:
+    """Prints the decision, adds it to the job summary, and writes the step output `fuzz` (`true`, or NOTHING_TO_FUZZ) in GitHub Actions."""
+    text = "### Whether to fuzz\n\n" + "\n\n".join(decision.lines) + "\n"
+    print(text, flush=True)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as file:
+            file.write(text + "\n")
+    output = os.environ.get("GITHUB_OUTPUT")
+    if output:
+        with open(output, "a", encoding="utf-8") as file:
+            file.write(f"fuzz={'true' if decision.fuzz else NOTHING_TO_FUZZ}\n")
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
     seeds_parser = commands.add_parser("seeds", help="write the seed corpora")
     seeds_parser.add_argument("output", type=Path)
+    decide_parser = commands.add_parser("decide", help="decide whether this run fuzzes, from the event that GitHub Actions describes in GITHUB_EVENT_NAME and GITHUB_EVENT_PATH")
+    decide_parser.add_argument("--repository", type=Path, default=REPOSITORY, help="the checkout whose history decides (default: the repository that holds this file)")
     for name in ("run", "minimize"):
         command = commands.add_parser(name, help=f"{name} the targets")
         command.add_argument("targets", nargs="*")
@@ -1153,6 +1349,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if arguments.command == "seeds":
         for name, count in seeds(arguments.output).items():
             print(f"{name}: {count} seeds")
+        return 0
+    if arguments.command == "decide":
+        event = os.environ.get("GITHUB_EVENT_NAME")
+        try:
+            decision = decide(event, os.environ.get("GITHUB_EVENT_PATH"), arguments.repository)
+        except UnhandledEvent:
+            shown = event if event and re.fullmatch(r"[a-z_]{1,64}", event) else "that GITHUB_EVENT_NAME names"
+            print(f"ci.py decide: .github/workflows/fuzz.yml does not handle the event {shown}: teach `decide` in fuzz/ci.py how to compare it, or remove it from the workflow's triggers", flush=True)
+            return 1
+        report_decision(decision)
         return 0
     names = selected(arguments)
     # Only --all leaves parked targets out; a target named on the command line runs, parked or not.
