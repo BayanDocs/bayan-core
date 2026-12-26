@@ -314,6 +314,10 @@ class Seeds(Isolated):
         self.assertEqual(len(samples), len(list(ci.LAYOUT_SAMPLES.glob("*.json"))))
         for sample in samples:
             self.assertIn(ci.compact(sample), layouts)
+        # A layout whose optional numbers are zero where they may be, glyph 0 (.notdef) among them, so that a writer that drops a zero fails layout_json's round trip.
+        zeros = ci.zeros(ci.every_field(ci.engine_layout(ci.LAYOUT_PAGES)))
+        self.assertIn(ci.compact(zeros), layouts)
+        self.assertEqual(zeros["pages"][0]["lines"][0]["glyphs"][0]["gid"], 0)
         parsed = []
         for data in layouts:
             with contextlib.suppress(ValueError):
@@ -585,7 +589,8 @@ class Decide(Isolated):
         head = self.repository.commit({"README.md": b"changed\n"}, parent=self.base)
         merge = self.repository.merge(self.base, head)
         # A pull request's base that is not an ancestor of the checkout.
-        self.assert_unsure(ci.decide("pull_request", self.pull_request(elsewhere, head), self.repository.path), f"the pull request's base {elsewhere} is not an ancestor of the checkout {merge}")
+        self.assertEqual(self.repository.git("rev-parse", "HEAD"), merge)
+        self.assert_unsure(ci.decide("pull_request", self.pull_request(elsewhere, head), self.repository.path), f"the pull request's base {elsewhere} is not an ancestor of the checkout's first parent {self.base}, the base branch's side of the merge")
         # A merge group's base that is not an ancestor of its head.
         self.repository.checkout(head)
         self.assert_unsure(ci.decide("merge_group", self.merge_group(elsewhere, head), self.repository.path), f"the merge group's base {elsewhere} is not an ancestor of its head {head}")
@@ -595,6 +600,18 @@ class Decide(Isolated):
         self.assertEqual(self.repository.git("rev-parse", "HEAD^2"), unrelated)
         self.assert_unsure(ci.decide("pull_request", self.pull_request(self.base, unrelated), self.repository.path), f"the pull request's base {self.base} and head {unrelated} have no common ancestor")
         self.assertEqual(self.repository.git("rev-parse", "HEAD"), merged)
+
+    def test_a_base_on_the_heads_side_of_the_merge_fuzzes(self) -> None:
+        # The pull request first changes a fuzzed path, then another file; an event whose base is the first of the two, an ancestor of the checkout through its head but not of the base branch's side, would leave the first change out of the comparison.
+        first = self.repository.commit({"fuzz/ci.py": b"changed\n"}, parent=self.base)
+        head = self.repository.commit({"README.md": b"changed\n"}, parent=first)
+        self.repository.merge(self.base, head)
+        self.assert_unsure(ci.decide("pull_request", self.pull_request(first, head), self.repository.path), f"the pull request's base {first} is not an ancestor of the checkout's first parent {self.base}, the base branch's side of the merge")
+        # With the base branch's commit as its base, the same pull request fuzzes because of its change.
+        decision = ci.decide("pull_request", self.pull_request(self.base, head), self.repository.path)
+        self.assertTrue(decision.fuzz)
+        self.assertIn(": 2 paths differ.", decision.lines[0])
+        self.assertIn("`fuzz/`", decision.lines[-1])
 
     def test_a_checkout_that_is_not_what_the_event_says_fuzzes(self) -> None:
         head = self.repository.commit({"README.md": b"changed\n"}, parent=self.base)
@@ -758,8 +775,19 @@ class FuzzedPaths(Isolated):
             ("xtask/.gitattributes", None),
             ("fuzz", None),
             ("fuzz/a\nb", "fuzz/"),
+            ("rust-toolchain", "rust-toolchain"),
+            ("rust-toolchain.toml", "rust-toolchain.toml"),
+            ("rust-toolchain.toml.orig", None),
+            ("crates/rust-toolchain", None),
+            (".clippy.toml", ".clippy.toml"),
+            ("fuzz/.clippy.toml", "fuzz/"),
         ):
             self.assertEqual(ci.fuzzed_entry(name.encode()), entry, name)
+
+    def test_the_fuzzed_paths_hold_every_file_that_chooses_the_toolchain_or_clippys_settings(self) -> None:
+        # The job runs rustup and Clippy in the root folder: rustup reads rust-toolchain before rust-toolchain.toml, and Clippy .clippy.toml before clippy.toml.
+        for name in ("rust-toolchain", "rust-toolchain.toml", ".clippy.toml", "clippy.toml"):
+            self.assertIn(name, ci.FUZZED_PATHS)
 
     def test_the_fuzzed_paths_hold_every_crate_that_the_targets_build(self) -> None:
         built = built_crates()
@@ -861,6 +889,15 @@ class Workflow(Isolated):
             else:
                 self.assertEqual(step.get("if"), f"${{{{ steps.decide.outputs.fuzz != '{ci.NOTHING_TO_FUZZ}' }}}}", step["name"])
 
+    def test_no_failure_of_the_job_or_of_a_step_is_ignored(self) -> None:
+        # `continue-on-error` on the job, or on the decision, Clippy, the build, the harness's tests or the fuzzing, would let the check pass with failing targets, so the workflow has it nowhere, in any letter case. The gate's strict reader of workflows (xtask/src/workflows/strict.rs) refuses quoted keys, flow mappings, anchors and aliases in every workflow, so the key can only be written as it is here.
+        lines = (ci.REPOSITORY / ".github" / "workflows" / "fuzz.yml").read_text().splitlines()
+        self.assertEqual([line for line in lines if "continue-on-error" in line.lower() and not line.lstrip().startswith("#")], [])
+        steps = workflow_steps()
+        self.assertGreaterEqual(len(steps), 15)
+        for step in steps:
+            self.assertNotIn("continue-on-error", {key.lower() for key in step}, step["name"])
+
     def test_the_workflow_lints_the_fuzz_workspace_after_the_checks_and_before_the_build(self) -> None:
         runs = [step.get("run", "") for step in workflow_steps()]
         self.assertEqual(runs.count(self.CLIPPY), 1)
@@ -870,6 +907,140 @@ class Workflow(Isolated):
         self.assertLess(clippy, build)
         for option in ("-D warnings", "-D clippy::allow_attributes ", "-D clippy::allow_attributes_without_reason"):
             self.assertIn(option, self.CLIPPY + " ")
+
+
+# A character literal of Rust, such as 'x', '\n' or '\u{301}', where a quote that starts none starts a lifetime or a label.
+CHARACTER = re.compile(r"'(?:[^'\\\n]|\\(?:[nrt\\0'\"]|x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]{1,6}\}))'")
+# The start of a raw string, raw byte string or raw C string, with its hashes: r"…", r#"…"#, br##"…"##, cr"…".
+RAW_STRING = re.compile(r'(?<![A-Za-z0-9_])[bc]?r(#*)"')
+# A lint attribute that lowers a level: `allow` or `expect`, also as a raw identifier, before its parenthesis.
+EXCEPTION = re.compile(r"(?<![A-Za-z0-9_])(?:r#)?(?:allow|expect)\s*\(")
+
+
+def rust_code(text: str) -> str:
+    """`text`, a Rust file, with its comments (doc comments among them) and the contents of its string and character literals blanked out, so that only code remains to be searched."""
+    out: list[str] = []
+    position = 0
+    while position < len(text):
+        rest = text[position:]
+        if rest.startswith("//"):
+            end = text.find("\n", position)
+            position = len(text) if end < 0 else end
+        elif rest.startswith("/*"):
+            # Block comments nest.
+            depth, position = 1, position + 2
+            while depth and position < len(text):
+                if text.startswith("/*", position):
+                    depth, position = depth + 1, position + 2
+                elif text.startswith("*/", position):
+                    depth, position = depth - 1, position + 2
+                else:
+                    position += 1
+            out.append(" ")
+        elif raw := RAW_STRING.match(text, position):
+            end = text.find('"' + raw.group(1), raw.end())
+            position = len(text) if end < 0 else end + 1 + len(raw.group(1))
+            out.append('""')
+        elif text[position] == '"':
+            position += 1
+            while position < len(text) and text[position] != '"':
+                position += 2 if text[position] == "\\" else 1
+            position += 1
+            out.append('""')
+        elif text[position] == "'" and (character := CHARACTER.match(text, position)):
+            position = character.end()
+            out.append("' '")
+        else:
+            out.append(text[position])
+            position += 1
+    return "".join(out)
+
+
+def lint_exceptions(text: str) -> list[str]:
+    """The attributes of `text`, a Rust file, that lower a lint's level with `allow` or `expect`: outer and inner ones, written with or without spaces between `#`, `!` and `[`, also inside `cfg_attr`; comments and strings do not count."""
+    code, found = rust_code(text), []
+    for start in re.finditer(r"#\s*!?\s*\[", code):
+        depth, end = 0, start.end() - 1
+        for end in range(start.end() - 1, len(code)):
+            depth += {"[": 1, "(": 1, "{": 1, "]": -1, ")": -1, "}": -1}.get(code[end], 0)
+            if depth == 0:
+                break
+        attribute = code[start.start() : end + 1]
+        if EXCEPTION.search(attribute):
+            found.append(" ".join(attribute.split()))
+    return found
+
+
+def lints_tables(manifest: str) -> list[str]:
+    """The lint tables of `manifest`, a Cargo.toml: `[lints]` and `[workspace.lints]`, in whatever form TOML writes them."""
+    data = tomllib.loads(manifest)
+    workspace = data.get("workspace")
+    return [name for name, present in (("lints", "lints" in data), ("workspace.lints", isinstance(workspace, dict) and "lints" in workspace)) if present]
+
+
+def fuzz_workspace_files(suffix: str) -> list[Path]:
+    """The files that Git tracks in this folder, the fuzz workspace, whose names end with `suffix`."""
+    listed = subprocess.run(["git", "-C", str(ci.REPOSITORY), "ls-files", "-z", "--", "fuzz"], capture_output=True, check=True).stdout
+    return [ci.REPOSITORY / os.fsdecode(name) for name in listed.split(b"\0") if name.endswith(suffix.encode())]
+
+
+class FuzzWorkspaceLints(Isolated):
+    """The fuzz workspace has no lint exception and no lint table (CORE-015): the Clippy step's `-D clippy::allow_attributes` reports only an outer `#[allow]` and `-D clippy::allow_attributes_without_reason` only an exception without a reason, so an inner `#![allow(…, reason = "…")]`, a crate's `#![expect(clippy::all, reason = "…")]` or a `[lints]` table in its Cargo.toml would pass Clippy and switch lints off. Until the gate's lint audit reaches this workspace, the first exception has to change these tests in a reviewed pull request. The file that the harness compiles in from bayan-engine's tests is checked by the gate already."""
+
+    def test_finds_every_form_of_a_lint_exception(self) -> None:
+        for text in (
+            "#[allow(dead_code)]\nfn f() {}",
+            '#![allow(clippy::all, reason = "why")]',
+            '#![expect(warnings, reason = "why")]',
+            '#[expect(clippy::needless_return, reason = "why")]\nfn f() {}',
+            "#[cfg_attr(test, allow(dead_code))]\nfn f() {}",
+            '#![cfg_attr(not(test), expect(unused, reason = "why"))]',
+            "# ! [ allow ( unused ) ]",
+            "mod m {\n    #![allow(unused)]\n}",
+            "#[r#allow(unused)]\nfn f() {}",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(len(lint_exceptions(text)), 1)
+
+    def test_comments_strings_and_other_attributes_are_no_exception(self) -> None:
+        for text in (
+            "// #[allow(dead_code)]\nfn f() {}",
+            "/// An example: #![allow(unused)]\nfn f() {}",
+            "/* #[allow(dead_code)] /* nested */ #[allow(unused)] */\nfn f() {}",
+            'const A: &str = "#[allow(dead_code)]";',
+            'const A: &str = r#"#[allow(dead_code)] "with a quote""#;',
+            "const A: char = '['; fn f<'a>(x: &'a str) -> &'a str { x } const B: char = '\\'';",
+            '#[doc = "allow(dead_code)"]\n#[derive(Debug)]\n#[cfg(test)]\n#[should_panic(expected = "allow(")]\nfn f() {}',
+            "#[warn(clippy::all)]\n#[deny(unused)]\n#![forbid(unsafe_code)]\nfn allowed() { let expected = allow_list(); }",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(lint_exceptions(text), [])
+
+    def test_no_rust_file_of_the_fuzz_workspace_holds_a_lint_exception(self) -> None:
+        files = fuzz_workspace_files(".rs")
+        self.assertIn(ci.FUZZ / "src" / "lib.rs", files)
+        self.assertIn(ci.FUZZ / "fuzz_targets" / "layout_compare.rs", files)
+        for path in files:
+            self.assertEqual(lint_exceptions(path.read_text()), [], path.relative_to(ci.REPOSITORY))
+
+    def test_finds_a_lint_table_in_any_form(self) -> None:
+        for manifest, tables in (
+            ('[lints.clippy]\nneedless_return = "allow"\n', ["lints"]),
+            ('[lints.rust]\ndead_code = "allow"\n', ["lints"]),
+            ("[lints]\nworkspace = true\n", ["lints"]),
+            ('[package]\nname = "a"\nlints.rust.dead_code = "allow"\n', []),
+            ('lints.rust.dead_code = "allow"\n', ["lints"]),
+            ('[workspace.lints.clippy]\nall = "allow"\n', ["workspace.lints"]),
+            ('[workspace]\nmembers = ["."]\n', []),
+        ):
+            with self.subTest(manifest=manifest):
+                self.assertEqual(lints_tables(manifest), tables)
+
+    def test_no_manifest_of_the_fuzz_workspace_has_a_lint_table(self) -> None:
+        manifests = fuzz_workspace_files("Cargo.toml")
+        self.assertIn(ci.FUZZ / "Cargo.toml", manifests)
+        for path in manifests:
+            self.assertEqual(lints_tables(path.read_text()), [], path.relative_to(ci.REPOSITORY))
 
 
 class Commands(Isolated):

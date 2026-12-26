@@ -530,7 +530,7 @@ fn fmt(gate: &Gate) -> Result<(), String> {
     process::run(cargo(&gate.root).args(fuzz))
 }
 
-/// The arguments after `cargo` of the formatting step: the main workspace, then the fuzz workspace, a separate Cargo workspace for cargo-fuzz (CORE-005) that `cargo fmt --all` of the main one does not reach (CORE-015). Formatting builds nothing and fetches no dependency (`cargo fmt` asks Cargo only for the workspace's own packages), so the gate checks both on every system it runs on, although the fuzz targets are built on Linux only; `.github/workflows/fuzz.yml` lints the fuzz workspace with Clippy where it builds it.
+/// The arguments after `cargo` of the formatting step: the main workspace, then the fuzz workspace, a separate Cargo workspace for cargo-fuzz (CORE-005) that `cargo fmt --all` of the main one does not reach (CORE-015). With `--all`, `cargo fmt` also checks a workspace's local path dependencies, with the workspaces they belong to: for the fuzz workspace, whose path dependencies are members of the main workspace, that is the whole main workspace again (`-v` lists every file), which the first command has just checked and which costs only seconds. Formatting builds nothing and fetches no dependency (`cargo fmt` reads only manifests, with `cargo metadata --no-deps --offline` for the workspace and for each path dependency, and works with an empty Cargo home and no network), so the gate checks both on every system it runs on, although the fuzz targets are built on Linux only; `.github/workflows/fuzz.yml` lints the fuzz workspace with Clippy where it builds it.
 const FMT: [&[&str]; 2] = [
     &["fmt", "--all", "--check"],
     &[

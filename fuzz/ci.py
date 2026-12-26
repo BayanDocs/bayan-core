@@ -626,6 +626,18 @@ def every_field(layout: LayoutJson) -> LayoutJson:
     return layout
 
 
+def zeros(layout: LayoutJson) -> LayoutJson:
+    """`layout` (of every_field) with the optional numbers that may be zero at zero, in points and in BLU: the first glyph of each line the font's glyph 0 (`.notdef`) at the page's origin with no advance, the first line of each page on the page's top edge, and the top left corner of each element at the page's origin; so that a writer that drops a zero from an optional field fails the round trip of layout_json."""
+    layout = copy.deepcopy(layout)
+    for page in layout["pages"]:
+        page["lines"][0].update(baseline=0.0, baseline_blu=0)
+        for line in page["lines"]:
+            line["glyphs"][0].update(gid=0, x=0.0, x_blu=0, y=0.0, y_blu=0, advance=0.0, advance_blu=0)
+        for element in page["elements"]:
+            element.update(x0=0.0, x0_blu=0, y0=0.0, y0_blu=0)
+    return layout
+
+
 def clustered(layout: LayoutJson) -> LayoutJson:
     """`layout` with a last line on its first page whose glyphs show a ligature (one glyph, three characters), a cluster (two glyphs of a letter and its combining accent, which share their two characters) and a glyph that shows no character."""
     layout = copy.deepcopy(layout)
@@ -696,12 +708,12 @@ def layout_samples() -> List[LayoutJson]:
 
 
 def layouts() -> List[bytes]:
-    """Inputs of layout_json: the samples of lab/schema/samples/ as compact JSON, whose committed form can be longer than an input; small layouts of every producer with every kind of field, a ligature, a cluster and a glyph that shows no character, and an empty one; and copies of them that each break one rule of Layout::check or of the JSON (lab/schema/layout-json.md)."""
+    """Inputs of layout_json: the samples of lab/schema/samples/ as compact JSON, whose committed form can be longer than an input; small layouts of every producer with every kind of field, a ligature, a cluster and a glyph that shows no character, an empty one, and one whose optional numbers are zero where they may be (`zeros`); and copies of them that each break one rule of Layout::check or of the JSON (lab/schema/layout-json.md)."""
     engine = every_field(engine_layout(LAYOUT_PAGES))
     pdf = clustered(pdf_layout(LAYOUT_PAGES))
     word = word_layout()
     empty = dict(engine_layout([]), producer="an empty layout")
-    kept = [compact(sample) for sample in layout_samples()] + [compact(layout) for layout in (engine, pdf, word, empty, engine_layout(LAYOUT_PAGES))]
+    kept = [compact(sample) for sample in layout_samples()] + [compact(layout) for layout in (engine, pdf, word, empty, engine_layout(LAYOUT_PAGES), zeros(engine))]
 
     def broken(base: LayoutJson, change: Callable[[LayoutJson], object]) -> bytes:
         layout = copy.deepcopy(base)
@@ -1154,9 +1166,11 @@ FUZZED_PATHS = (
     # The crates take their dependencies' versions, their lints and their settings from the root manifest, and Cargo reads .cargo/config.toml when it builds them.
     "Cargo.toml",
     ".cargo/",
-    # Clippy lints this workspace with the stable toolchain that rust-toolchain.toml pins, and with the root clippy.toml.
+    # Clippy lints this workspace with the stable toolchain that rustup chooses from the root's rust-toolchain.toml, or from a rust-toolchain, which rustup prefers, and with the settings of the root's clippy.toml, or of a .clippy.toml, which Clippy prefers. The gate refuses both other spellings; listing them keeps the list right without relying on that.
     "clippy.toml",
+    ".clippy.toml",
     "rust-toolchain.toml",
+    "rust-toolchain",
     # The workflow that runs all of this.
     ".github/workflows/fuzz.yml",
     # The bytes that a checkout writes for the files below the folder of a .gitattributes, the seeds among them; one in a folder above a fuzzed path counts too (fuzzed_entry).
@@ -1267,7 +1281,8 @@ def compared(repository: Path, event_name: str, event: object) -> Tuple[str, str
         # GitHub's merge commit of the pull request: the base branch first, the pull request's head second.
         if len(head_commit) != 3 or head_commit[2] != head:
             raise Unsure(f"the checkout {head_commit[0]} is not a merge commit whose second parent is the pull request's head {head}")
-        require_ancestor(repository, base, head_commit[0], f"the pull request's base {base} is not an ancestor of the checkout {head_commit[0]}")
+        # The event's base must lie on the base branch's side of the merge, the first parent: a base that is an ancestor of the checkout only through its head would be the merge base itself, and the comparison would leave out every change that the head made before it.
+        require_ancestor(repository, base, head_commit[1], f"the pull request's base {base} is not an ancestor of the checkout's first parent {head_commit[1]}, the base branch's side of the merge")
         code, output = git(repository, "merge-base", base, head)
         if code == 1:
             raise Unsure(f"the pull request's base {base} and head {head} have no common ancestor")

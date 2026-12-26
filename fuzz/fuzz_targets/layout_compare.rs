@@ -1,4 +1,4 @@
-//! bayan-lab-compare's comparison of two layouts (LAB-004), `metrics::compare`: both layouts' text as streams with their joined lines, the alignment of the two streams, the matching of page and line breaks through it (M1 to M3), and the pairing and measuring of glyphs (M4). The two layouts come from the input and must be accepted by `Layout::from_json`, as a comparison reads them: the text before the input's first NUL byte is the reference and the text after it the candidate (a JSON text cannot hold a NUL unescaped); an input without one is compared with itself. The limits are lowered as `docx_hints` lowers its own, so that an input cannot keep the alignment busy for seconds: libFuzzer's timeout then catches work that grows faster than its input rather than work the limits allow. For every pair: comparing it again gives the same result; every count of agreed breaks is at most its total, and its agreed breaks are ranges in ascending order that add up to it; the matched text is at most either side's; and each of the two layouts compared with itself, when the alignment completes, agrees fully: M1's difference is zero, every break of M2 and M3 agrees, and every distance of M4 is zero.
+//! bayan-lab-compare's comparison of two layouts (LAB-004), `metrics::compare`: both layouts' text as streams with their joined lines, the alignment of the two streams, the matching of page and line breaks through it (M1 to M3), and the pairing and measuring of glyphs (M4). The two layouts come from the input and must be accepted by `Layout::from_json`, as a comparison reads them: the text before the input's first NUL byte is the reference and the text after it the candidate (a JSON text cannot hold a NUL unescaped); an input without one is compared with itself. The limits are lowered as `docx_hints` lowers its own, so that an input cannot keep the alignment busy for seconds: libFuzzer's timeout then catches work that grows faster than its input rather than work the limits allow. For every pair: comparing it again gives the same result; every count of agreed breaks is at most its total and at most the candidate's pages (M2) or lines (M3), since a break of the candidate agrees with at most one of the reference's, and its agreed breaks are ranges in ascending order that add up to it; the matched text is at most either side's; and each of the two layouts compared with itself, when the alignment completes, agrees fully: M1's difference is zero, every break of M2 and M3 agrees, and every distance of M4 is zero.
 
 #![no_main]
 
@@ -61,6 +61,10 @@ fuzz_target!(|data: &[u8]| {
         let comparison = &measured.comparison;
         check_breaks(&comparison.m2);
         check_breaks(&comparison.m3);
+        // A break of the candidate agrees with at most one of the reference's, so no more of them agree than the candidate has pages (M2) and lines (M3; a line of the stream joins one or more of the layout's lines), as docx_hints checks for M7.
+        let candidate_lines: usize = candidate.pages.iter().map(|page| page.lines.len()).sum();
+        assert!(comparison.m2.agreed <= u64::from(candidate.page_count));
+        assert!(comparison.m3.agreed <= u64::try_from(candidate_lines).unwrap());
         let text = comparison.text;
         assert!(text.matched <= text.reference.min(text.candidate));
     }
