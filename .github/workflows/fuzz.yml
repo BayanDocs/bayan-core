@@ -1,29 +1,19 @@
 # Fuzzes every parser of untrusted input that has a fuzz target in fuzz/ (ADR-0025 §4, ADR-0006 §5; bayan-core#21, the follow-up 1 of CORE-005): the targets are built with cargo-fuzz (libFuzzer with AddressSanitizer) on the pinned nightly toolchain, and run by fuzz/ci.py, which holds each target's settings.
-# - On a pull request that can change what the targets test (the paths below), every target runs for a few minutes (FUZZ_SECONDS, twice as long for the default-limits targets), four at a time, from the public seeds and the corpus the last nightly run saved, which a pull request only reads. A parked target (its `parked` reason in fuzz/ci.py) is built and the tests of its harness run, but it is not fuzzed, here or at night, and the job summary lists it as parked.
-# - Every night, and on demand (workflow_dispatch), every target runs longer from that corpus. If every target passed, the corpus is then minimized and saved with actions/cache for the next run, so it grows from run to run; a run in which a target failed saves nothing (see the step "Minimize the corpora"). Only these runs save a corpus, each into the cache of its own branch: the scheduled runs on main, and a manual run on the branch it was started on.
+# - On every pull request and every merge group (the commit that the merge queue builds from main and the pull requests ahead of it, to test before it merges), the job decides in a step of its own whether a fuzzed path changed: a path that can change what the targets build, read or run (FUZZED_PATHS in fuzz/ci.py). If none did, every later step is skipped and the job passes in about half a minute; if one did, or if the step cannot tell for certain, it lints the fuzz workspace and runs every target for a few minutes (FUZZ_SECONDS, twice as long for the default-limits targets), four at a time, from the public seeds and the corpus the last nightly run saved, which a pull request or a merge group only reads (CORE-015). Deciding inside the job, rather than with a path filter or a condition on the job, is what lets the job be a required check: a workflow that a path filter skips never reports, and GitHub counts a job that a condition skips as passed. A parked target (its `parked` reason in fuzz/ci.py) is built and the tests of its harness run, but it is not fuzzed, here or at night, and the job summary lists it as parked.
+# - Every night, and on demand (workflow_dispatch), every target runs longer from that corpus, whatever changed. If every target passed, the corpus is then minimized and saved with actions/cache for the next run, so it grows from run to run; a run in which a target failed saves nothing (see the step "Minimize the corpora"). Only these runs save a corpus, each into the cache of its own branch: the scheduled runs on main, and a manual run on the branch it was started on.
 # A crash, a timeout, running out of memory or a leak fails the run. Of a target that failed, fuzz/ci.py shows only its name and the kind of failure, in the job log, an annotation and the job summary, which everyone can read: it prints no target's log, and no step uploads an input that failed or a log. libFuzzer writes the input into the log, and a crashing input that mutation found is a working proof of concept, possibly of an undisclosed vulnerability in another project's code that the targets reach, which SECURITY.md asks everyone to keep private. Both stay on the runner, which GitHub deletes after the job; fuzz/README.md explains how to reproduce a failure privately and how to report it. Never add a step that uploads or prints fuzz/artifacts/ or fuzz/logs/.
-# It is not a required check: a path filter skips it on most pull requests, and a required check that never runs would block merging forever (docs/scripts/github-settings.py), as for text-pipeline.yml.
+# The job, named Fuzzing, becomes a required check of main's ruleset once the owner applies the settings baseline that names it (docs/scripts/github-settings.py), never before this workflow runs on every pull request and merge group on main: a required check that never reports would keep pull requests from merging.
 # GitHub notifies the person who last changed the cron schedule below when a scheduled run fails. Agents push and merge under the owner's account, so that is the owner; whoever else changes the schedule receives the notifications instead. GitHub also switches scheduled workflows off after 60 days without activity in the repository; re-enabling one makes its notifications go to whoever re-enabled it.
-# Workflow conventions (AGENTS.md): GitHub's own actions only, pinned to full commit SHAs with the version in a comment; no permissions beyond reading the repository; no credentials kept after checkout; a timeout; one concurrency group; tools at pinned versions, checked against SHA-256 checksums; no secrets. A pull request never saves a cache, and GitHub lets it read only the caches of its base branch and of main, so a pull request against main reads only corpora that runs on main saved.
-# Before anything of the fuzz workspace is fetched or built, the job runs the supply-chain checks of the gate's first step, as the CodeQL job does (bayan-core#22): building the targets runs their dependencies' build scripts and procedural macros, among them libfuzzer-sys's, which compiles C++, and the gate checks a pull request's fuzz/Cargo.lock only in parallel with this job.
+# Workflow conventions (AGENTS.md): GitHub's own actions only, pinned to full commit SHAs with the version in a comment; no permissions beyond reading the repository; no credentials kept after checkout; a timeout; one concurrency group; tools at pinned versions, checked against SHA-256 checksums; no secrets; no event data in a script. A pull request or a merge group never saves a cache, and GitHub lets it read only the caches of its base branch and of main, so a pull request against main reads only corpora that runs on main saved.
+# Before anything of the fuzz workspace is fetched or built, the job runs the supply-chain checks of the gate's first step, as the CodeQL job does (bayan-core#22): building the targets, and linting them, runs their dependencies' build scripts and procedural macros, among them libfuzzer-sys's, which compiles C++, and the gate checks a pull request's fuzz/Cargo.lock only in parallel with this job.
 name: Fuzzing
 
 on:
+  # Every pull request, without a path filter: the step "Decide whether a fuzzed path changed" skips the fuzzing of a pull request that changes no fuzzed path.
   pull_request:
-    paths:
-      - crates/bayan-opc/**
-      - crates/bayan-xml/**
-      - crates/bayan-units/**
-      - crates/bayan-engine/**
-      - crates/bayan-crdt/**
-      - lab/bayan-lab/**
-      - lab/bayan-lab-layout/**
-      - lab/bayan-lab-compare/**
-      - fuzz/**
-      # The crates the targets build from their folders take their dependency versions and lints from the root manifest, and Cargo reads .cargo/config.toml when it builds the targets.
-      - Cargo.toml
-      - .cargo/**
-      - .github/workflows/fuzz.yml
+  # The merge queue waits for every required check on the commit it is about to merge (AGENTS.md, workflow conventions), and decides the same way.
+  merge_group:
+    types: [checks_requested]
   schedule:
     - cron: "23 2 * * *"
   workflow_dispatch:
@@ -32,7 +22,7 @@ permissions: {}
 
 concurrency:
   group: fuzz-${{ github.ref }}
-  # Only a newer push to the same pull request cancels a run; a manual run waits for the nightly one, or the other way round.
+  # Only a newer push to the same pull request cancels a run; a manual run waits for the nightly one, or the other way round, and every merge group has a ref of its own.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
@@ -48,26 +38,26 @@ env:
   # cargo-fuzz 0.13.2 (published 2026-06-09), its release archive for x86-64 Linux, a statically linked (musl) build. The release publishes no checksum file; the SHA-256 is the one that the cargo-fuzz line of BINARIES in docs/scripts/cloud-environment-setup.sh pins. Change both only in the monthly dependency session.
   CARGO_FUZZ_VERSION: 0.13.2
   CARGO_FUZZ_SHA256: b5b704018b63e0f151c17a057ac53b5111e1db545d1b9f72fee79f08a545931c
-  # How long a target runs, in seconds; the default-limits targets run twice as long (their share in fuzz/ci.py). With four targets at a time, the longest first, every target has run after 5 × FUZZ_SECONDS: 12.5 minutes on a pull request, 75 minutes at night. The eighteen targets have 20 shares (two of 2, sixteen of 1), all of the 20 that five rounds of four hold (CORE-010 added the five targets of the engine and of CRDT updates, and with them the fifth round; CORE-011 added lab_scan, which takes the last share): the next target needs a sixth round. fuzz/test_ci.py checks that the job's timeout below leaves every target its full time, so a new target that needs another round fails it until the timeouts, this comment and fuzz/README.md change with it.
-  FUZZ_SECONDS: ${{ github.event_name == 'pull_request' && 150 || 900 }}
+  # How long a target runs, in seconds; the default-limits targets run twice as long (their share in fuzz/ci.py). A merge group has a pull request's budget, and a manual run a nightly one's. With four targets at a time, the longest first, every target has run after 6 × FUZZ_SECONDS: 15 minutes on a pull request and in the merge queue, 90 minutes at night (the fuzzing step took 15 minutes 6 and 7 seconds on the pull request's runs of CORE-015, and 90 minutes 6 seconds on its run on demand). At 150 seconds a share, the pull request's jobs that fuzzed took 20 to 22 minutes, within their ceiling of 30 (see timeout-minutes below), so there is no need to go lower, towards the floor of 120 seconds. The twenty-one targets have 23 shares (two of 2, nineteen of 1, the parked one counted because it comes back), of the 24 that six rounds of four hold (CORE-015 added three targets, and with them the sixth round): the next target can take the last share, the one after it needs a seventh round. fuzz/test_ci.py checks that the job's timeout below leaves every target its full time in every kind of run, and that a pull request's or a merge group's job that fuzzes stays within 30 minutes with at least 120 seconds a share, so a new target that needs another round fails it until the budget, this comment and fuzz/README.md change with it.
+  FUZZ_SECONDS: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 150 || 900 }}
 
 jobs:
   fuzz:
     name: Fuzzing
     runs-on: ubuntu-24.04
-    # A pull request's run takes about 25 minutes and a nightly one about an hour and a half: the fuzzing takes 12.5 and 75 minutes (FUZZ_SECONDS above), and the setup, the supply-chain checks, the build (about four minutes since Loro is built with AddressSanitizer, CORE-010), the harness's tests (about two minutes) and, at night, the minimizing come on top. fuzz/test_ci.py checks these limits against the rounds of fuzzing.
-    timeout-minutes: ${{ github.event_name == 'pull_request' && 40 || 120 }}
+    # Measured on CORE-015's runs: the pull request's runs that fuzzed took 20 minutes 25 seconds and 21 minutes 45 seconds, one that fuzzed nothing 27 seconds, and the run on demand, which runs as the nightly ones do, 97 minutes. Besides the fuzzing (FUZZ_SECONDS above), a run that fuzzes spent 5 to 7 minutes on the setup, the supply-chain checks, the helper's tests, the decision, the nightly toolchain, Clippy (about half a minute), the build (3½ to 4½ minutes since Loro is built with AddressSanitizer, CORE-010), the harness's tests (under a minute), the seeds and the corpus, the run on demand 1½ of them on minimizing and saving the corpora. 40 minutes leave 10 above the ceiling of 30 that fuzz/test_ci.py keeps for a pull request's or a merge group's job, so that a slow runner does not time out a required check, and 150 at night leave room for minimizing a corpus that grows from night to night. fuzz/test_ci.py checks these limits against the rounds of fuzzing, with OTHER_MINUTES, the minutes besides fuzzing with a margin.
+    timeout-minutes: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 40 || 150 }}
     permissions:
       contents: read # check out the repository
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The full history: `cargo xtask check-lockfile-age` compares each Cargo.lock with the merge base of the pull request (for a scheduled or manual run, with origin/main) and finds the commit that added each new package version.
+          # The full history: `cargo xtask check-lockfile-age` compares each Cargo.lock with the merge base of the pull request (for a scheduled or manual run, with origin/main) and finds the commit that added each new package version, and the decision below compares commits of the pull request or the merge group.
           fetch-depth: 0
           persist-credentials: false
 
-      # The toolchain that xtask builds with. rustup checks every component against the SHA-256 in the toolchain's release manifest.
+      # The toolchain that xtask builds with, and that lints the fuzz workspace below. rustup checks every component against the SHA-256 in the toolchain's release manifest.
       - name: Install the Rust toolchain pinned in rust-toolchain.toml
         run: |
           rustup set auto-self-update disable
@@ -81,14 +71,27 @@ jobs:
       - name: Cargo builds exactly what each Cargo.lock lists, and every new package version is at least 24 hours old, with the checksum crates.io published (cargo xtask check-lockfile-age)
         run: cargo xtask check-lockfile-age
 
+      # Also the tests of the decision below, with Git repositories of their own, and of the list of fuzzed paths.
+      - name: Test the fuzzing helper (fuzz/test_ci.py)
+        run: python3 -I -m unittest discover --start-directory fuzz --pattern 'test_*.py'
+
+      # Whether this run fuzzes (CORE-015): a scheduled or manual run always does; a pull request does if it changes a fuzzed path, compared with the merge base of its head and its base, and a merge group if it does, compared with its base commit; and either does whenever the step cannot tell for certain ("fail closed"): a commit missing from the checkout, an object ID in the event that is not one, a Git command that fails, a checkout that is not the commit that the event names, or commits that are not related as the event says. It reads the event from the file that GITHUB_EVENT_PATH names, writes the output fuzz=true or fuzz=false, and says in the job log and the job summary what it compared and why it decided so, naming only commit IDs and entries of its own list, never a file name: a pull request chooses its files' names, and a name with a line feed could hold a workflow command. An event that it does not handle fails the job.
+      - name: Decide whether a fuzzed path changed
+        id: decide
+        run: python3 -I fuzz/ci.py decide
+
+      # Every step below runs only if the decision above is to fuzz, with a condition that a missing or unexpected output does not skip: only the exact output false does. A skipped step still lets the job report its result, so the check passes. Minimizing and saving the corpora keep their own conditions, which a skipped fuzzing step fails.
+
       # The minimal profile: rustc, Cargo and the standard library are all that cargo-fuzz needs. rustup checks every component against the SHA-256 in the toolchain's release manifest.
       - name: Install the pinned nightly toolchain
+        if: ${{ steps.decide.outputs.fuzz != 'false' }}
         run: |
           rustup set auto-self-update disable
           rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal --no-self-update
           rustc "+$FUZZ_TOOLCHAIN" --version
 
       - name: Install cargo-fuzz (pinned release archive, SHA-256 checked)
+        if: ${{ steps.decide.outputs.fuzz != 'false' }}
         run: |
           name="cargo-fuzz-$CARGO_FUZZ_VERSION-x86_64-unknown-linux-musl"
           cd "$RUNNER_TEMP" || exit 1
@@ -100,11 +103,14 @@ jobs:
           cp cargo-fuzz "$(dirname "$(command -v cargo)")/"
           cargo "+$FUZZ_TOOLCHAIN" fuzz --version
 
-      - name: Test the fuzzing helper (fuzz/test_ci.py)
-        run: python3 -I -m unittest discover --start-directory fuzz --pattern 'test_*.py'
+      # The fuzz workspace is linted where it is built, with the pinned stable toolchain and the root clippy.toml, as the gate lints the main workspace (CORE-015; the gate's fmt step formats it on every system): Clippy's default lints with warnings as errors, and two lints with which the main workspace enforces its rule for exceptions: clippy::allow_attributes refuses an outer #[allow(…)], and clippy::allow_attributes_without_reason an exception without a reason. Neither sees an inner #![allow(…, reason = "…")], a crate's #![expect(clippy::all, reason = "…")], a #![warn(warnings)] that undoes -D warnings, code under #[cfg(not(clippy))], a [lints] table in fuzz/Cargo.toml, or a build script or a procedural macro, which the gate's preflight and lint audit catch in the main workspace but do not reach here yet; until they do (the follow-up FUZZ-LINT-AUDIT), fuzz/test_ci.py, which runs before the decision on every run, refuses every allow, expect or warn lint attribute and the bare identifier clippy in the workspace's Rust files, and every lint table, build script and procedural macro in it, so that the first exception has to change that test in a reviewed pull request. The test reads attributes as they are written in the source: one that a macro assembles is left to that follow-up. From fuzz/Cargo.lock as it is (--locked). It compiles libfuzzer-sys's build script, which compiles libFuzzer's C++, so it comes after the supply-chain checks, like the build. fuzz/test_ci.py keeps this command and its place.
+      - name: Lint the fuzz workspace (Clippy with the pinned stable toolchain, warnings as errors)
+        if: ${{ steps.decide.outputs.fuzz != 'false' }}
+        run: cargo clippy --manifest-path fuzz/Cargo.toml --all-targets --locked -- -D warnings -D clippy::allow_attributes -D clippy::allow_attributes_without_reason
 
       # From fuzz/Cargo.lock as it is, which the supply-chain checks above have read: `cargo fetch --locked` fails if the lockfile would have to change, and Cargo checks every crate against the checksum the lockfile records. --target names the host, because this cargo-fuzz would otherwise build for its own musl target.
       - name: Build every fuzz target
+        if: ${{ steps.decide.outputs.fuzz != 'false' }}
         run: |
           cargo "+$FUZZ_TOOLCHAIN" fetch --locked --manifest-path fuzz/Cargo.toml
           cargo "+$FUZZ_TOOLCHAIN" fuzz build --target x86_64-unknown-linux-gnu
@@ -112,13 +118,16 @@ jobs:
 
       # The harness of the engine's and the CRDT's targets (fuzz/src), whose tests run each target's checks without a fuzzing engine: among them, that a panic the engine catches still fails an engine target, and that crdt_import fails on a panic in BayanDocs code but not on one of Loro's that bayan-crdt contains (CORE-010). From the same fuzz/Cargo.lock as the build above.
       - name: Test the targets' harness (fuzz/src)
+        if: ${{ steps.decide.outputs.fuzz != 'false' }}
         run: cargo "+$FUZZ_TOOLCHAIN" test --locked --manifest-path fuzz/Cargo.toml --lib
 
       - name: Write the seeds (public files only)
+        if: ${{ steps.decide.outputs.fuzz != 'false' }}
         run: python3 -I fuzz/ci.py seeds "$RUNNER_TEMP/seeds"
 
-      # The latest corpus that a scheduled or manual run saved on this branch, or else on main (for a pull request: on its base branch, or else on main). A pull request only reads it. Without one, the run starts from the seeds alone.
+      # The latest corpus that a scheduled or manual run saved on this branch, or else on main (for a pull request: on its base branch, or else on main). A pull request or a merge group only reads it. Without one, the run starts from the seeds alone.
       - name: Restore the corpus of the last nightly run
+        if: ${{ steps.decide.outputs.fuzz != 'false' }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: fuzz/corpus
@@ -127,6 +136,7 @@ jobs:
 
       - name: Fuzz every target
         id: fuzz
+        if: ${{ steps.decide.outputs.fuzz != 'false' }}
         run: python3 -I fuzz/ci.py run --all --seconds "$FUZZ_SECONDS" --seeds "$RUNNER_TEMP/seeds"
 
       # Only when every target passed (FU-6). A run in which a target failed saves no corpus, because the corpus of a target that ran out of memory can hold the input that used the memory: libFuzzer checks the peak memory once a second and blames the input that is running at that moment, while the one that used the memory may have finished and been added to the corpus. The workflows of pull requests can read the cache, so nothing that a failing run found may reach it; the corpora grow again from the next run that passes. An xtask test (the_fuzz_workflow_saves_no_corpus_from_a_failed_run) keeps both conditions.
@@ -135,7 +145,7 @@ jobs:
         if: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.fuzz.outcome == 'success' }}
         run: python3 -I fuzz/ci.py minimize --all
 
-      # Only scheduled and manual runs save, each into its own branch's cache; never a pull request, whose code is not yet reviewed. And only when fuzzing and minimizing passed (see above): merging runs every input of the corpus again, so a failed merge means that the corpus holds an input that fails.
+      # Only scheduled and manual runs save, each into its own branch's cache; never a pull request or a merge group, whose code is not yet on main. And only when fuzzing and minimizing passed (see above): merging runs every input of the corpus again, so a failed merge means that the corpus holds an input that fails.
       - name: Save the corpora for the next run
         if: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && steps.fuzz.outcome == 'success' && steps.minimize.outcome == 'success' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
