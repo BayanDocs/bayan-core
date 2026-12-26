@@ -913,8 +913,10 @@ class Workflow(Isolated):
 CHARACTER = re.compile(r"'(?:[^'\\\n]|\\(?:[nrt\\0'\"]|x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]{1,6}\}))'")
 # The start of a raw string, raw byte string or raw C string, with its hashes: r"…", r#"…"#, br##"…"##, cr"…".
 RAW_STRING = re.compile(r'(?<![A-Za-z0-9_])[bc]?r(#*)"')
-# A lint attribute that lowers a level: `allow` or `expect`, also as a raw identifier, before its parenthesis.
-EXCEPTION = re.compile(r"(?<![A-Za-z0-9_])(?:r#)?(?:allow|expect)\s*\(")
+# A lint attribute that lowers a level, also as a raw identifier, before its parenthesis: `allow` and `expect`, and `warn`, which undoes the Clippy step's `-D warnings` for what it names (tightening uses `deny` or `forbid`, which stay).
+EXCEPTION = re.compile(r"(?<![A-Za-z0-9_])(?:r#)?(?:allow|expect|warn)\s*\(")
+# The identifier `clippy`, also as a raw identifier, and not a lifetime, with what follows it.
+CLIPPY = re.compile(r"(?<![A-Za-z0-9_'])(?:r#)?clippy(?![A-Za-z0-9_])")
 
 
 def rust_code(text: str) -> str:
@@ -957,7 +959,7 @@ def rust_code(text: str) -> str:
 
 
 def lint_exceptions(text: str) -> list[str]:
-    """The attributes of `text`, a Rust file, that lower a lint's level with `allow` or `expect`: outer and inner ones, written with or without spaces between `#`, `!` and `[`, also inside `cfg_attr`; comments and strings do not count."""
+    """The attributes of `text`, a Rust file, that lower a lint's level with `allow`, `expect` or `warn`: outer and inner ones, written with or without spaces between `#`, `!` and `[`, also inside `cfg_attr`; comments and strings do not count. It reads the attributes as they are written: one that a macro assembles from tokens handed in separately is not seen."""
     code, found = rust_code(text), []
     for start in re.finditer(r"#\s*!?\s*\[", code):
         depth, end = 0, start.end() - 1
@@ -968,6 +970,24 @@ def lint_exceptions(text: str) -> list[str]:
         attribute = code[start.start() : end + 1]
         if EXCEPTION.search(attribute):
             found.append(" ".join(attribute.split()))
+    return found
+
+
+def bare_clippy(text: str) -> list[int]:
+    """The lines of `text`, a Rust file, where the identifier `clippy` stands without `::` after it, outside comments, strings and character literals, as the gate's preflight finds it in the main workspace (xtask/src/sources.rs): Clippy sets the condition `clippy` and a normal build does not, so code under `#[cfg(not(clippy))]`, `cfg_attr(clippy, …)` or `cfg!(clippy)` is compiled by cargo-fuzz but never linted, and every lint path starts with `clippy::`."""
+    code = rust_code(text)
+    return [code.count("\n", 0, found.start()) + 1 for found in CLIPPY.finditer(code) if not code[found.end() :].lstrip().startswith("::")]
+
+
+def build_settings(manifest: str) -> list[str]:
+    """The settings of `manifest`, a Cargo.toml, that give a package code that runs while it is built: a `build` key (a build script, which could set CLIPPY_CONF_DIR for its crate or declare the condition `fuzzing` that hides code from the Clippy step) and `proc-macro = true` (a procedural macro, which can write any code)."""
+    data = tomllib.loads(manifest)
+    package, library = data.get("package"), data.get("lib")
+    found = []
+    if isinstance(package, dict) and "build" in package:
+        found.append("package.build")
+    if isinstance(library, dict) and (library.get("proc-macro") is True or library.get("proc_macro") is True):
+        found.append("lib.proc-macro")
     return found
 
 
@@ -985,7 +1005,7 @@ def fuzz_workspace_files(suffix: str) -> list[Path]:
 
 
 class FuzzWorkspaceLints(Isolated):
-    """The fuzz workspace has no lint exception and no lint table (CORE-015): the Clippy step's `-D clippy::allow_attributes` reports only an outer `#[allow]` and `-D clippy::allow_attributes_without_reason` only an exception without a reason, so an inner `#![allow(…, reason = "…")]`, a crate's `#![expect(clippy::all, reason = "…")]` or a `[lints]` table in its Cargo.toml would pass Clippy and switch lints off. Until the gate's lint audit reaches this workspace, the first exception has to change these tests in a reviewed pull request. The file that the harness compiles in from bayan-engine's tests is checked by the gate already."""
+    """The fuzz workspace has nothing that switches the Clippy step off (CORE-015). The step's `-D clippy::allow_attributes` reports only an outer `#[allow]` and `-D clippy::allow_attributes_without_reason` only an exception without a reason, so an inner `#![allow(…, reason = "…")]`, a crate's `#![expect(clippy::all, reason = "…")]`, a `#![warn(warnings)]` that undoes `-D warnings`, code under `#[cfg(not(clippy))]`, a `[lints]` table in its Cargo.toml, or a build script or a procedural macro would pass Clippy and switch it off for a file, a target or the workspace. Until the gate's lint audit and preflight reach this workspace (the follow-up FUZZ-LINT-AUDIT), the first exception has to change these tests in a reviewed pull request. They read attributes as they are written in the source: one that a macro assembles, or a metavariable inside an attribute, is left to that follow-up (no macro exists here today, and fuzz/ is code-owned). The file that the harness compiles in from bayan-engine's tests is checked by the gate already."""
 
     def test_finds_every_form_of_a_lint_exception(self) -> None:
         for text in (
@@ -998,6 +1018,13 @@ class FuzzWorkspaceLints(Isolated):
             "# ! [ allow ( unused ) ]",
             "mod m {\n    #![allow(unused)]\n}",
             "#[r#allow(unused)]\nfn f() {}",
+            # `warn` undoes the step's `-D warnings` for what it names: Clippy then prints the warnings and passes.
+            "#![warn(warnings)]",
+            "#[warn(warnings)]\nfn f() {}",
+            "#[warn(clippy::all)]\nfn f() {}",
+            "#[cfg_attr(test, warn(warnings))]\nfn f() {}",
+            "# ! [ warn ( unused ) ]",
+            "#[r#warn(unused)]\nfn f() {}",
         ):
             with self.subTest(text=text):
                 self.assertEqual(len(lint_exceptions(text)), 1)
@@ -1011,7 +1038,7 @@ class FuzzWorkspaceLints(Isolated):
             'const A: &str = r#"#[allow(dead_code)] "with a quote""#;',
             "const A: char = '['; fn f<'a>(x: &'a str) -> &'a str { x } const B: char = '\\'';",
             '#[doc = "allow(dead_code)"]\n#[derive(Debug)]\n#[cfg(test)]\n#[should_panic(expected = "allow(")]\nfn f() {}',
-            "#[warn(clippy::all)]\n#[deny(unused)]\n#![forbid(unsafe_code)]\nfn allowed() { let expected = allow_list(); }",
+            "#[deny(unused)]\n#![forbid(unsafe_code)]\nfn allowed() { let expected = allow_list(); let warned = warn_about(); warn(1); }",
         ):
             with self.subTest(text=text):
                 self.assertEqual(lint_exceptions(text), [])
@@ -1022,6 +1049,64 @@ class FuzzWorkspaceLints(Isolated):
         self.assertIn(ci.FUZZ / "fuzz_targets" / "layout_compare.rs", files)
         for path in files:
             self.assertEqual(lint_exceptions(path.read_text()), [], path.relative_to(ci.REPOSITORY))
+
+    def test_finds_the_bare_identifier_clippy(self) -> None:
+        # As the gate's preflight reads it for the main workspace (xtask/src/sources.rs): Clippy sets the condition `clippy`, which a normal build does not, so code under it is compiled by cargo-fuzz but never linted.
+        for text in (
+            "#[cfg(not(clippy))]\npub fn sine(x: f64) -> f64 { x }",
+            "#[cfg(clippy)]\nfn twin() {}",
+            "#[cfg_attr(clippy, path = \"other.rs\")]",
+            "if cfg!(clippy) {}",
+            "m!(clippy);",
+            "#[cfg(not(r#clippy))]",
+            "#[cfg(any(test, clippy))]",
+            "macro_rules! hide { () => { #[cfg(not(clippy))] fn f() {} } }",
+            "let clippy = 1;",
+            "fn clippy() {}",
+            "#[cfg(not(clippy ))]",
+            # A single colon is not a path.
+            "struct S { clippy: u8 }",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(bare_clippy(f"\n{text}\n"), [2])
+
+    def test_paths_comments_strings_and_other_names_are_no_bare_clippy(self) -> None:
+        for text in (
+            "#[expect(clippy::needless_return, reason = \"why\")]",
+            "use clippy :: something;",
+            "clippy /* a comment */ ::lint",
+            "// clippy\n/* #[cfg(not(clippy))] */\n/// Clippy reads clippy.toml",
+            'const A: &str = "clippy"; const B: &[u8] = br#"clippy"#; const C: &str = r"clippy";',
+            "fn f<'clippy>(x: &'clippy str) -> &'clippy str { x }",
+            "let clippy_config = 1; let my_clippy = 2; let clippy2 = 3;",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(bare_clippy(text), [])
+
+    def test_no_rust_file_of_the_fuzz_workspace_uses_the_bare_identifier_clippy(self) -> None:
+        for path in fuzz_workspace_files(".rs"):
+            self.assertEqual(bare_clippy(path.read_text()), [], path.relative_to(ci.REPOSITORY))
+
+    def test_finds_a_build_script_or_a_procedural_macro_in_a_manifest(self) -> None:
+        # A build script runs while the workspace is built and can set CLIPPY_CONF_DIR for its crate through cargo::rustc-env, or declare cargo-fuzz's condition `fuzzing` through cargo::rustc-check-cfg, which hides code under #[cfg(fuzzing)] from the Clippy step; a procedural macro can write any code, which no source check sees.
+        for manifest, settings in (
+            ('[package]\nname = "a"\nbuild = "build.rs"\n', ["package.build"]),
+            ("[package]\nbuild = false\n", ["package.build"]),
+            ('package.build = "generate.rs"\n', ["package.build"]),
+            ("[lib]\nproc-macro = true\n", ["lib.proc-macro"]),
+            ("[lib]\nproc_macro = true\n", ["lib.proc-macro"]),
+            ("lib.proc-macro = true\n", ["lib.proc-macro"]),
+            ("[lib]\nproc-macro = false\n", []),
+            ('[package]\nname = "a"\n[lib]\npath = "src/lib.rs"\n', []),
+        ):
+            with self.subTest(manifest=manifest):
+                self.assertEqual(build_settings(manifest), settings)
+
+    def test_the_fuzz_workspace_has_no_build_script_and_no_procedural_macro(self) -> None:
+        tracked = fuzz_workspace_files(".rs")
+        self.assertEqual([path.relative_to(ci.REPOSITORY) for path in tracked if path.name == "build.rs"], [])
+        for path in fuzz_workspace_files("Cargo.toml"):
+            self.assertEqual(build_settings(path.read_text()), [], path.relative_to(ci.REPOSITORY))
 
     def test_finds_a_lint_table_in_any_form(self) -> None:
         for manifest, tables in (
