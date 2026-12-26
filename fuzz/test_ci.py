@@ -336,8 +336,8 @@ class Seeds(Isolated):
 class Budget(Isolated):
     """The fuzzing job's time limits leave every target its full time (LAB-003's follow-up 9, CORE-010), in every kind of run, and a pull request's or a merge group's job that fuzzes stays within its ceiling (CORE-015)."""
 
-    # The minutes a run takes besides fuzzing, from the measured runs of CORE-015 with a margin (fuzz/README.md, "The time budget"): the setup, the supply-chain checks, the tests of this helper, the decision, Clippy, the build, the tests of the targets' harness, the seeds and the corpus, and in scheduled and manual runs also minimizing and saving the corpora. A merge group has a pull request's budget, and a manual run a scheduled one's.
-    OTHER_MINUTES = {"pull_request": 12, "merge_group": 12, "schedule": 30, "workflow_dispatch": 30}
+    # The minutes a run takes besides fuzzing, with a margin (fuzz/README.md, "The time budget"): the setup, the supply-chain checks, the tests of this helper, the decision, Clippy, the build, the tests of the targets' harness, the seeds and the corpus, and in scheduled and manual runs also minimizing and saving the corpora. Measured on CORE-015's runs: 5.3 and 6.6 minutes on the pull request's two runs that fuzzed (the build 3.6 and 4.6 of them), and 6.9 on its run on demand, minimizing and saving (1.5) included; before CORE-015, the pull requests' runs had taken 4.7 to 6.3 minutes and the nightly ones about 6.6. The margin covers slower runners and builds, and at night a corpus that grows from night to night and takes longer to minimize. A merge group has a pull request's budget, and a manual run a scheduled one's.
+    OTHER_MINUTES = {"pull_request": 10, "merge_group": 10, "schedule": 30, "workflow_dispatch": 30}
 
     # The longest that a pull request's or a merge group's job that fuzzes may take, from its start to its end, in minutes, and the least time a share of fuzzing may have there, in seconds (CORE-015): a later target that needs another round, or a lower FUZZ_SECONDS, fails a test instead of passing unnoticed.
     CEILING_MINUTES = 30
