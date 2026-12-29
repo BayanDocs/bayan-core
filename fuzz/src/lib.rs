@@ -11,7 +11,6 @@ pub mod loro_panics;
 
 /// The JSON Schema validator of bayan-engine's tests, compiled from its file there rather than copied, so that the targets validate the engine's answers exactly as `hostile_input.rs` does.
 #[path = "../../crates/bayan-engine/tests/engine/support/schema_validator.rs"]
-#[allow(dead_code)]
 mod schema_validator;
 
 /// This workspace's lockfile, from which [`loro_panics::loro_packages`] reads Loro's packages.

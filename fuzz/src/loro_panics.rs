@@ -909,7 +909,7 @@ mod tests {
             &format!("{REGISTRY}/loro-1.16.2/src/lib.rs"),
         );
         assert!(
-            matches!(panic_from(&[loro_frame.clone()]), Owner::Loro(package) if package.name == "loro")
+            matches!(panic_from(std::slice::from_ref(&loro_frame)), Owner::Loro(package) if package.name == "loro")
         );
         // Raised by std for Loro, such as an `unwrap` or an index out of bounds: the first frame outside std decides.
         let unwrap = at(

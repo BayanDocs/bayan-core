@@ -298,24 +298,63 @@ class Seeds(Isolated):
             for seed in (self.folder / name).iterdir():
                 self.assertTrue(seed.read_bytes().lstrip(b"\xef\xbb\xbf").startswith(b"<"), f"{name}/{seed.name}")
 
+    def test_writes_the_seeds_of_the_measurement_and_layout_targets(self) -> None:
+        counts = ci.seeds(self.folder)
+        measures = {seed.read_bytes() for seed in (self.folder / "ooxml_measures").iterdir()}
+        self.assertEqual(counts["ooxml_measures"], len(set(ci.measure_texts())))
+        # The bounds of an i64 and one beyond them, and the near misses that the readers refuse.
+        for text in ("9223372036854775807", "-9223372036854775808", "9223372036854775808", "-9223372036854775809", "1e3", "0x10", ".5in", "5.in", "1 pt", "+1pt", ""):
+            self.assertIn(text.encode(), measures)
+        for unit in ci.UNIVERSAL_UNITS:
+            self.assertTrue(any(text.endswith(unit.encode()) for text in measures), unit)
+        # The samples as compact JSON, layouts of every producer, and two texts that are not JSON.
+        layouts = [seed.read_bytes() for seed in (self.folder / "layout_json").iterdir()]
+        self.assertEqual(counts["layout_json"], len(set(ci.layouts())))
+        samples = ci.layout_samples()
+        self.assertEqual(len(samples), len(list(ci.LAYOUT_SAMPLES.glob("*.json"))))
+        for sample in samples:
+            self.assertIn(ci.compact(sample), layouts)
+        # A layout whose optional numbers are zero where they may be, glyph 0 (.notdef) among them, so that a writer that drops a zero fails layout_json's round trip.
+        zeros = ci.zeros(ci.every_field(ci.engine_layout(ci.LAYOUT_PAGES)))
+        self.assertIn(ci.compact(zeros), layouts)
+        self.assertEqual(zeros["pages"][0]["lines"][0]["glyphs"][0]["gid"], 0)
+        parsed = []
+        for data in layouts:
+            with contextlib.suppress(ValueError):
+                parsed.append(json.loads(data))
+        self.assertEqual(len(parsed), len(layouts) - 2)
+        self.assertEqual({layout.get("source") for layout in parsed if isinstance(layout, dict)}, {"pdf", "word", "engine"})
+        # Each pair: the reference's JSON and the candidate's, with one NUL byte between them.
+        self.assertEqual(counts["layout_compare"], len(set(ci.layout_pairs())))
+        for seed in (self.folder / "layout_compare").iterdir():
+            reference, separator, candidate = seed.read_bytes().partition(b"\0")
+            self.assertEqual(separator, b"\0", seed.name)
+            self.assertIsInstance(json.loads(reference), dict)
+            self.assertIsInstance(json.loads(candidate), dict)
+
     def test_writes_the_same_seeds_again(self) -> None:
         first = ci.seeds(self.folder)
         self.assertEqual(ci.seeds(self.folder), first)
 
 
 class Budget(Isolated):
-    """The fuzzing job's time limits leave every target its full time (LAB-003's follow-up 9, CORE-010)."""
+    """The fuzzing job's time limits leave every target its full time (LAB-003's follow-up 9, CORE-010), in every kind of run, and a pull request's or a merge group's job that fuzzes stays within its ceiling (CORE-015)."""
 
-    # The minutes a run takes besides fuzzing, measured on CORE-010's runs with a margin: the setup, the supply-chain checks, the build (about four minutes since Loro is built with AddressSanitizer), the tests of the targets' harness and writing the seeds, and at night also minimizing and saving the corpora.
-    OTHER_MINUTES = {"pull_request": 15, "schedule": 30}
+    # The minutes a run takes besides fuzzing, with a margin (fuzz/README.md, "The time budget"): the setup, the supply-chain checks, the tests of this helper, the decision, Clippy, the build, the tests of the targets' harness, the seeds and the corpus, and in scheduled and manual runs also minimizing and saving the corpora. Measured on CORE-015's runs: 5.3 and 6.6 minutes on the pull request's two runs that fuzzed (the build 3.6 and 4.6 of them), and 6.9 on its run on demand, minimizing and saving (1.5) included; before CORE-015, the pull requests' runs had taken 4.7 to 6.3 minutes and the nightly ones about 6.6. The margin covers slower runners and builds, and at night a corpus that grows from night to night and takes longer to minimize. A merge group has a pull request's budget, and a manual run a scheduled one's.
+    OTHER_MINUTES = {"pull_request": 10, "merge_group": 10, "schedule": 30, "workflow_dispatch": 30}
+
+    # The longest that a pull request's or a merge group's job that fuzzes may take, from its start to its end, in minutes, and the least time a share of fuzzing may have there, in seconds (CORE-015): a later target that needs another round, or a lower FUZZ_SECONDS, fails a test instead of passing unnoticed.
+    CEILING_MINUTES = 30
+    FLOOR_SECONDS = 120
 
     def workflow_values(self, name: str) -> dict[str, int]:
-        """The value of `name` in .github/workflows/fuzz.yml for pull requests and for the nightly runs."""
+        """The value of `name` in .github/workflows/fuzz.yml for each kind of run: one for pull requests and merge groups, the other for scheduled and manual runs."""
         workflow = (ci.REPOSITORY / ".github" / "workflows" / "fuzz.yml").read_text()
-        found = re.search(rf"^\s*{name}: \$\{{\{{ github\.event_name == 'pull_request' && (\d+) \|\| (\d+) \}}\}}$", workflow, re.MULTILINE)
+        found = re.search(rf"^\s*{name}: \$\{{\{{ \(github\.event_name == 'pull_request' \|\| github\.event_name == 'merge_group'\) && (\d+) \|\| (\d+) \}}\}}$", workflow, re.MULTILINE)
         self.assertIsNotNone(found, name)
         assert found is not None
-        return {"pull_request": int(found.group(1)), "schedule": int(found.group(2))}
+        short, long = int(found.group(1)), int(found.group(2))
+        return {"pull_request": short, "merge_group": short, "schedule": long, "workflow_dispatch": long}
 
     def test_counts_rounds_as_run_schedules_the_targets(self) -> None:
         self.assertEqual(ci.rounds([2, 2] + [1] * 10), 4)
@@ -323,6 +362,8 @@ class Budget(Isolated):
         self.assertEqual(ci.rounds([2, 2] + [1] * 13), 5)
         self.assertEqual(ci.rounds([2, 2] + [1] * 16), 5)
         self.assertEqual(ci.rounds([2, 2] + [1] * 17), 6)
+        self.assertEqual(ci.rounds([2, 2] + [1] * 20), 6)
+        self.assertEqual(ci.rounds([2, 2] + [1] * 21), 7)
         self.assertEqual(ci.rounds([3, 1], jobs=2), 3)
         self.assertEqual(ci.rounds([]), 0)
 
@@ -332,9 +373,17 @@ class Budget(Isolated):
         # The workflow's comment states the rounds, which fuzz/README.md explains.
         self.assertIn(f"every target has run after {rounds} × FUZZ_SECONDS", workflow)
         seconds, timeout = self.workflow_values("FUZZ_SECONDS"), self.workflow_values("timeout-minutes")
-        for event in ("pull_request", "schedule"):
+        for event in ("pull_request", "merge_group", "schedule", "workflow_dispatch"):
             needed = rounds * seconds[event] / 60 + self.OTHER_MINUTES[event]
             self.assertLessEqual(needed, timeout[event], f"{event}: {rounds} rounds of {seconds[event]} s and {self.OTHER_MINUTES[event]} minutes besides fuzzing need {needed} minutes")
+
+    def test_a_pull_request_or_merge_group_that_fuzzes_stays_within_its_ceiling(self) -> None:
+        rounds = ci.rounds([target.share for target in ci.TARGETS.values()])
+        seconds = self.workflow_values("FUZZ_SECONDS")
+        for event in ("pull_request", "merge_group"):
+            self.assertGreaterEqual(seconds[event], self.FLOOR_SECONDS, f"{event}: a share of fuzzing may not be shorter than {self.FLOOR_SECONDS} s")
+            needed = rounds * seconds[event] / 60 + self.OTHER_MINUTES[event]
+            self.assertLessEqual(needed, self.CEILING_MINUTES, f"{event}: {rounds} rounds of {seconds[event]} s and {self.OTHER_MINUTES[event]} minutes besides fuzzing need {needed} minutes, more than the ceiling of {self.CEILING_MINUTES}")
 
     @staticmethod
     def jobs_options(workflow: str) -> list[str]:
@@ -350,25 +399,6 @@ class Budget(Isolated):
                     values.append(value if equals else (tokens[index + 1] if index + 1 < len(tokens) else ""))
         return values
 
-    def test_the_workflow_runs_when_a_crate_that_the_targets_build_changes(self) -> None:
-        # Every crate that the targets build from a folder of this repository, directly or through another, is in fuzz.yml's path filter, so that a change to it runs the targets that read it (lab/bayan-lab came with lab_scan, CORE-011).
-        workflow = (ci.REPOSITORY / ".github" / "workflows" / "fuzz.yml").read_text()
-        filtered = set(re.findall(r"^\s+- (\S+)/\*\*$", workflow, re.MULTILINE))
-        built, pending = set(), [ci.FUZZ]
-        while pending:
-            folder = pending.pop()
-            with (folder / "Cargo.toml").open("rb") as file:
-                manifest = tomllib.load(file)
-            for dependency in manifest.get("dependencies", {}).values():
-                if isinstance(dependency, dict) and "path" in dependency:
-                    path = (folder / dependency["path"]).resolve()
-                    name = path.relative_to(ci.REPOSITORY).as_posix()
-                    if name not in built:
-                        built.add(name)
-                        pending.append(path)
-        self.assertGreaterEqual(built, {"crates/bayan-opc", "lab/bayan-lab"})
-        self.assertEqual(built - filtered, set())
-
     def test_the_workflow_runs_as_many_targets_at_a_time_as_the_budget_counts(self) -> None:
         # The rounds above are counted with ci.JOBS, which the workflow uses by passing no other --jobs.
         self.assertEqual(self.jobs_options("run: python3 -I fuzz/ci.py run --all --job 8 \\\n  --jobs=4 --seconds 1 # --jobs 2"), ["8", "4"])
@@ -376,6 +406,726 @@ class Budget(Isolated):
         self.assertIn("fuzz/ci.py run --all", workflow)
         for value in self.jobs_options(workflow):
             self.assertEqual(value, str(ci.JOBS), "the workflow passes a --jobs other than the one the budget counts with")
+
+
+# Git's settings for the repositories of the tests below: no system or global configuration of the machine, and a fixed author.
+GIT_SETTINGS = {
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_AUTHOR_NAME": "Test",
+    "GIT_AUTHOR_EMAIL": "test@example.invalid",
+    "GIT_COMMITTER_NAME": "Test",
+    "GIT_COMMITTER_EMAIL": "test@example.invalid",
+}
+
+
+class Repository:
+    """A Git repository in a temporary folder, for the tests of `decide`, whose commits each write or remove files."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        path.mkdir(parents=True)
+        self.git("init", "--quiet", "--initial-branch=main")
+
+    def git(self, *arguments: str) -> str:
+        process = subprocess.run(["git", "-C", str(self.path), *arguments], capture_output=True, text=True, check=False, env=dict(os.environ, **GIT_SETTINGS))
+        if process.returncode != 0:
+            raise AssertionError(f"git {arguments[0]} failed: {process.stderr}")
+        return process.stdout.strip()
+
+    def commit(self, changes: dict[str, bytes | None], parent: str | None = None) -> str:
+        """A commit on `parent`, or on HEAD, that writes each file of `changes` or, where its content is None, removes it; HEAD is left at the commit."""
+        if parent is not None:
+            self.git("checkout", "--quiet", "--detach", parent)
+        for name, content in changes.items():
+            if content is None:
+                self.git("rm", "--quiet", "--", name)
+            else:
+                (self.path / name).parent.mkdir(parents=True, exist_ok=True)
+                (self.path / name).write_bytes(content)
+                self.git("add", "--", name)
+        self.git("commit", "--quiet", "--allow-empty", "--message", "a change")
+        return self.git("rev-parse", "HEAD")
+
+    def orphan(self, changes: dict[str, bytes]) -> str:
+        """A commit without parents."""
+        self.git("checkout", "--quiet", "--orphan", f"orphan-{len(self.git('rev-list', '--all').split())}")
+        self.git("rm", "--quiet", "-r", "-f", "--ignore-unmatch", ".")
+        return self.commit(changes)
+
+    def merge(self, first: str, second: str) -> str:
+        """A merge commit whose first parent is `first` and second `second`, as GitHub makes of a pull request's base and head; HEAD is left at it."""
+        self.git("checkout", "--quiet", "--detach", first)
+        self.git("merge", "--quiet", "--no-ff", "--no-edit", "--allow-unrelated-histories", second)
+        return self.git("rev-parse", "HEAD")
+
+    def checkout(self, commit: str) -> None:
+        self.git("checkout", "--quiet", "--detach", commit)
+
+
+class Decide(Isolated):
+    """Whether a run fuzzes (CORE-015, AC-2): a pull request or a merge group that changes a fuzzed path fuzzes, one that changes none does not, scheduled and manual runs always fuzz, and anything that keeps the decision from being certain fuzzes and says why."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        # ci.py runs Git in this environment too.
+        os.environ.update(GIT_SETTINGS)
+        self.repository = Repository(self.folder / "repository")
+        self.base = self.repository.commit({"README.md": b"read me\n", "fuzz/moved.txt": b"moved\n", "docs/notes.md": b"notes\n"})
+
+    def event(self, event: object) -> str:
+        """A new event file that holds `event`."""
+        path = self.folder / f"event-{len(list(self.folder.glob('event-*.json')))}.json"
+        path.write_text(json.dumps(event))
+        return str(path)
+
+    def pull_request(self, base: str, head: str) -> str:
+        return self.event({"action": "synchronize", "pull_request": {"base": {"sha": base, "ref": "main"}, "head": {"sha": head, "ref": "topic"}, "title": "::error::a title"}})
+
+    def merge_group(self, base: str, head: str) -> str:
+        return self.event({"action": "checks_requested", "merge_group": {"base_sha": base, "head_sha": head, "base_ref": "refs/heads/main", "head_ref": "refs/heads/gh-readonly-queue/main/pr-1-" + base}})
+
+    def decide_pull_request(self, changes: dict[str, bytes | None]) -> ci.Decision:
+        """The decision for a pull request that makes `changes` on the base commit, checked out as GitHub's merge commit."""
+        head = self.repository.commit(changes, parent=self.base)
+        self.repository.merge(self.base, head)
+        return ci.decide("pull_request", self.pull_request(self.base, head), self.repository.path)
+
+    def assert_unsure(self, decision: ci.Decision, reason: str) -> None:
+        self.assertTrue(decision.fuzz)
+        self.assertEqual(len(decision.lines), 1)
+        self.assertTrue(decision.lines[0].startswith("Could not tell whether a fuzzed path changed, so every target that is not parked is fuzzed: "), decision.lines[0])
+        self.assertIn(reason, decision.lines[0])
+
+    def test_a_change_in_each_kind_of_fuzzed_path_fuzzes(self) -> None:
+        changes = {entry + "changed.txt" if entry.endswith("/") else entry: entry for entry in ci.FUZZED_PATHS}
+        # A .gitattributes in a folder above a fuzzed path decides the bytes of the files below it.
+        changes.update({"crates/.gitattributes": ".gitattributes", "lab/schema/.gitattributes": ".gitattributes", ".github/.gitattributes": ".gitattributes"})
+        for path, entry in changes.items():
+            with self.subTest(path=path):
+                decision = self.decide_pull_request({path: b"changed\n"})
+                self.assertTrue(decision.fuzz)
+                self.assertIn(f"because the change reaches the fuzzed paths `{entry}`", decision.lines[-1])
+
+    def test_a_change_only_outside_the_fuzzed_paths_does_not_fuzz(self) -> None:
+        outside = ["README.md", "docs/notes.md", "crates/README.md", "lab/README.md", "lab/schema/layout-json.md", "lab/bayan-labx/file", "xtask/src/main.rs", ".github/workflows/verify.yml", "spikes/.gitattributes", "fuzz.yml"]
+        decision = self.decide_pull_request({name: b"changed\n" for name in outside})
+        self.assertFalse(decision.fuzz)
+        head = self.repository.git("rev-parse", "HEAD^2")
+        self.assertEqual(decision.lines, [f"Compared the pull request's head {head} with the merge base {self.base} of its head and its base {self.base}: 10 paths differ.", "Nothing to fuzz: none of them is a fuzzed path (FUZZED_PATHS in fuzz/ci.py), so the later steps are skipped and the job passes."])
+
+    def test_a_file_moved_out_of_a_fuzzed_folder_fuzzes(self) -> None:
+        decision = self.decide_pull_request({"fuzz/moved.txt": None, "docs/moved.txt": b"moved\n"})
+        self.assertTrue(decision.fuzz)
+        self.assertIn("`fuzz/`", decision.lines[-1])
+        self.assertIn(": 2 paths differ.", decision.lines[0])
+
+    def test_changes_that_the_base_branch_made_after_the_pull_request_branched_do_not_count(self) -> None:
+        later = self.repository.commit({"fuzz/ci.py": b"changed on main\n"}, parent=self.base)
+        head = self.repository.commit({"README.md": b"changed by the pull request\n"}, parent=self.base)
+        self.repository.merge(later, head)
+        decision = ci.decide("pull_request", self.pull_request(later, head), self.repository.path)
+        self.assertFalse(decision.fuzz)
+        self.assertIn(f"with the merge base {self.base} of its head and its base {later}: 1 path differs.", decision.lines[0])
+        # The same pull request with a change to a fuzzed path of its own fuzzes.
+        head = self.repository.commit({"crates/bayan-xml/src/lib.rs": b"changed\n"}, parent=self.base)
+        self.repository.merge(later, head)
+        self.assertTrue(ci.decide("pull_request", self.pull_request(later, head), self.repository.path).fuzz)
+
+    def test_a_merge_group_is_compared_with_its_base_commit(self) -> None:
+        # Two pull requests in the queue: the first changes a fuzzed path, the second does not, and the second's merge group is built on the first's.
+        first = self.repository.commit({"lab/bayan-lab-layout/src/lib.rs": b"changed\n"}, parent=self.base)
+        second = self.repository.commit({"README.md": b"changed\n"}, parent=first)
+        decision = ci.decide("merge_group", self.merge_group(first, second), self.repository.path)
+        self.assertFalse(decision.fuzz)
+        self.assertEqual(decision.lines[0], f"Compared the merge group's head {second} with its base {first}: 1 path differs.")
+        self.repository.checkout(first)
+        decision = ci.decide("merge_group", self.merge_group(self.base, first), self.repository.path)
+        self.assertTrue(decision.fuzz)
+        self.assertIn("`lab/bayan-lab-layout/`", decision.lines[-1])
+
+    def test_scheduled_and_manual_runs_always_fuzz(self) -> None:
+        nowhere = self.folder / "not a repository"
+        self.assertEqual(ci.decide("schedule", None, nowhere), ci.Decision(True, ["A scheduled run fuzzes every target that is not parked, whatever changed."]))
+        self.assertEqual(ci.decide("workflow_dispatch", None, nowhere), ci.Decision(True, ["A manual run fuzzes every target that is not parked, whatever changed."]))
+
+    def test_an_event_that_the_workflow_does_not_handle_fails(self) -> None:
+        for name in ("push", "pull_request_target", "", None):
+            with self.subTest(name=name), self.assertRaises(ci.UnhandledEvent):
+                ci.decide(name, self.pull_request(self.base, self.base), self.repository.path)
+        output = self.folder / "output"
+        os.environ.update(GITHUB_EVENT_NAME="push", GITHUB_EVENT_PATH=self.pull_request(self.base, self.base), GITHUB_OUTPUT=str(output))
+        self.assertEqual(ci.main(["decide", "--repository", str(self.repository.path)]), 1)
+        self.assertIn("does not handle the event push", self.output.getvalue())
+        self.assertFalse(output.exists())
+
+    def test_each_failure_fuzzes_and_says_why(self) -> None:
+        head = self.repository.commit({"README.md": b"changed\n"}, parent=self.base)
+        merge = self.repository.merge(self.base, head)
+        missing, cases = "0" * 40, []
+        for value in ("abc", self.base.upper(), self.base + "0", 5, None):
+            cases.append((self.pull_request(value, head), "the event's pull_request.base.sha is not an object ID"))  # type: ignore[arg-type]
+        cases += [
+            (self.pull_request(self.base, missing), f"the checkout does not hold the commit {missing}"),
+            (self.event({"pull_request": {"base": {"sha": self.base}}}), "the event's pull_request.head.sha is not an object ID"),
+            (self.event([]), "the event's pull_request.base.sha is not an object ID"),
+            (str(self.folder / "no event.json"), "the event file could not be read"),
+            (str(self.folder), "the event file could not be read"),
+            (None, "GITHUB_EVENT_PATH names no event file"),
+        ]
+        broken = self.folder / "broken.json"
+        broken.write_bytes(b'{"pull_request": ')
+        cases.append((str(broken), "the event file could not be read"))
+        not_utf8 = self.folder / "not-utf8.json"
+        not_utf8.write_bytes(b'{"pull_request": "\xff"}')
+        cases.append((str(not_utf8), "the event file could not be read"))
+        for event, reason in cases:
+            with self.subTest(event=event, reason=reason):
+                self.repository.checkout(merge)
+                self.assert_unsure(ci.decide("pull_request", event, self.repository.path), reason)
+
+    def test_commits_that_are_not_related_as_the_event_says_fuzz(self) -> None:
+        elsewhere = self.repository.commit({"docs/elsewhere.md": b"elsewhere\n"}, parent=self.base)
+        head = self.repository.commit({"README.md": b"changed\n"}, parent=self.base)
+        merge = self.repository.merge(self.base, head)
+        # A pull request's base that is not an ancestor of the checkout.
+        self.assertEqual(self.repository.git("rev-parse", "HEAD"), merge)
+        self.assert_unsure(ci.decide("pull_request", self.pull_request(elsewhere, head), self.repository.path), f"the pull request's base {elsewhere} is not an ancestor of the checkout's first parent {self.base}, the base branch's side of the merge")
+        # A merge group's base that is not an ancestor of its head.
+        self.repository.checkout(head)
+        self.assert_unsure(ci.decide("merge_group", self.merge_group(elsewhere, head), self.repository.path), f"the merge group's base {elsewhere} is not an ancestor of its head {head}")
+        # A pull request whose head has no history in common with its base.
+        unrelated = self.repository.orphan({"other.txt": b"unrelated\n"})
+        merged = self.repository.merge(self.base, unrelated)
+        self.assertEqual(self.repository.git("rev-parse", "HEAD^2"), unrelated)
+        self.assert_unsure(ci.decide("pull_request", self.pull_request(self.base, unrelated), self.repository.path), f"the pull request's base {self.base} and head {unrelated} have no common ancestor")
+        self.assertEqual(self.repository.git("rev-parse", "HEAD"), merged)
+
+    def test_a_base_on_the_heads_side_of_the_merge_fuzzes(self) -> None:
+        # The pull request first changes a fuzzed path, then another file; an event whose base is the first of the two, an ancestor of the checkout through its head but not of the base branch's side, would leave the first change out of the comparison.
+        first = self.repository.commit({"fuzz/ci.py": b"changed\n"}, parent=self.base)
+        head = self.repository.commit({"README.md": b"changed\n"}, parent=first)
+        self.repository.merge(self.base, head)
+        self.assert_unsure(ci.decide("pull_request", self.pull_request(first, head), self.repository.path), f"the pull request's base {first} is not an ancestor of the checkout's first parent {self.base}, the base branch's side of the merge")
+        # With the base branch's commit as its base, the same pull request fuzzes because of its change.
+        decision = ci.decide("pull_request", self.pull_request(self.base, head), self.repository.path)
+        self.assertTrue(decision.fuzz)
+        self.assertIn(": 2 paths differ.", decision.lines[0])
+        self.assertIn("`fuzz/`", decision.lines[-1])
+
+    def test_a_checkout_that_is_not_what_the_event_says_fuzzes(self) -> None:
+        head = self.repository.commit({"README.md": b"changed\n"}, parent=self.base)
+        other = self.repository.commit({"docs/other.md": b"other\n"}, parent=self.base)
+        # A pull request's checkout that is its head, not GitHub's merge commit.
+        self.repository.checkout(head)
+        self.assert_unsure(ci.decide("pull_request", self.pull_request(self.base, head), self.repository.path), f"the checkout {head} is not a merge commit whose second parent is the pull request's head {head}")
+        # A merge commit whose second parent is not the pull request's head.
+        merge = self.repository.merge(self.base, other)
+        self.assert_unsure(ci.decide("pull_request", self.pull_request(self.base, head), self.repository.path), f"the checkout {merge} is not a merge commit whose second parent is the pull request's head {head}")
+        # A merge group's checkout that is not its head.
+        self.repository.checkout(other)
+        self.assert_unsure(ci.decide("merge_group", self.merge_group(self.base, head), self.repository.path), f"the checkout {other} is not the merge group's head {head}")
+
+    def test_a_git_command_that_fails_fuzzes_and_is_named_alone(self) -> None:
+        head = self.repository.commit({"README.md": b"changed\n"}, parent=self.base)
+        self.repository.merge(self.base, head)
+        event = self.pull_request(self.base, head)
+        # Git cannot work in a folder that is no repository.
+        nowhere = self.folder / "not a repository"
+        nowhere.mkdir()
+        self.assert_unsure(ci.decide("pull_request", event, nowhere), f"the checkout does not hold the commit {self.base} (`git cat-file` failed or found no commit)")
+        # Git cannot be started.
+        os.environ["PATH"] = str(self.folder / "no programs")
+        self.assert_unsure(ci.decide("pull_request", event, self.repository.path), "`git cat-file` could not be started")
+
+    def test_an_unexpected_error_fuzzes_and_shows_only_its_type(self) -> None:
+        head = self.repository.commit({"fuzz/x": b"x\n"}, parent=self.base)
+        self.repository.merge(self.base, head)
+        with mock.patch.object(ci, "compared", side_effect=KeyError("fuzz/a name\n::error::from a file name")):
+            decision = ci.decide("pull_request", self.pull_request(self.base, head), self.repository.path)
+        self.assert_unsure(decision, "ci.py failed unexpectedly (KeyError).")
+        self.assertNotIn("name", decision.lines[0].replace("names", ""))
+
+    def test_writes_the_step_output_and_the_job_summary(self) -> None:
+        output, summary = self.folder / "output", self.folder / "summary.md"
+        os.environ.update(GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary), GITHUB_EVENT_NAME="pull_request")
+        for change, value in (("README.md", ci.NOTHING_TO_FUZZ), ("fuzz/ci.py", "true")):
+            head = self.repository.commit({change: b"changed\n"}, parent=self.base)
+            self.repository.merge(self.base, head)
+            os.environ["GITHUB_EVENT_PATH"] = self.pull_request(self.base, head)
+            output.unlink(missing_ok=True)
+            self.assertEqual(ci.main(["decide", "--repository", str(self.repository.path)]), 0)
+            self.assertEqual(output.read_text(), f"fuzz={value}\n")
+        self.assertEqual(summary.read_text().count("### Whether to fuzz\n"), 2)
+        self.assertEqual(ci.NOTHING_TO_FUZZ, "false")
+
+    def test_no_file_name_reaches_the_log_an_annotation_or_the_job_summary(self) -> None:
+        # Git writes a line feed in a name as it is with -z, and a runner reads every line of a step's output that starts with :: as a workflow command.
+        names = {"fuzz/a\n::error::from a fuzzed name": True, "docs/b\n::warning::from a name outside\n::add-mask::x": False}
+        for name, fuzzed in names.items():
+            with self.subTest(fuzzed=fuzzed):
+                head = self.repository.commit({name: b"changed\n"}, parent=self.base)
+                self.repository.merge(self.base, head)
+                output, summary = self.folder / "output", self.folder / "summary.md"
+                environment = dict(os.environ, GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="pull_request", GITHUB_EVENT_PATH=self.pull_request(self.base, head), GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary))
+                process = subprocess.run([sys.executable, "-I", str(ci.FUZZ / "ci.py"), "decide", "--repository", str(self.repository.path)], capture_output=True, text=True, env=environment, check=False)
+                self.assertEqual(process.returncode, 0, process.stderr)
+                self.assertEqual(process.stderr, "")
+                self.assertEqual(output.read_text(), "fuzz=true\n" if fuzzed else "fuzz=false\n")
+                for shown in (process.stdout, summary.read_text(), output.read_text()):
+                    for fragment in ("::", "from a", "add-mask", "fuzz/a", "docs/b"):
+                        self.assertNotIn(fragment, shown)
+                output.unlink()
+                summary.unlink()
+
+
+def built_crates() -> dict[str, str]:
+    """The crates that the fuzz targets build from folders of this repository, directly or through another, each as its folder from the root and its package's name: the path dependencies of fuzz/Cargo.toml and of every crate they reach, normal and build dependencies, also those of a target's own tables and those that a manifest takes from the root manifest's [workspace.dependencies]."""
+    with (ci.REPOSITORY / "Cargo.toml").open("rb") as file:
+        inherited = tomllib.load(file).get("workspace", {}).get("dependencies", {})
+    built: dict[str, str] = {}
+    pending = [ci.FUZZ]
+    while pending:
+        folder = pending.pop()
+        with (folder / "Cargo.toml").open("rb") as file:
+            manifest = tomllib.load(file)
+        tables = [manifest.get("dependencies", {}), manifest.get("build-dependencies", {})]
+        for target in manifest.get("target", {}).values():
+            tables += [target.get("dependencies", {}), target.get("build-dependencies", {})]
+        for table in tables:
+            for name, dependency in table.items():
+                base = folder
+                if isinstance(dependency, dict) and dependency.get("workspace"):
+                    dependency, base = inherited.get(name), ci.REPOSITORY
+                if isinstance(dependency, dict) and "path" in dependency:
+                    path = (base / dependency["path"]).resolve()
+                    key = path.relative_to(ci.REPOSITORY).as_posix()
+                    if key not in built:
+                        with (path / "Cargo.toml").open("rb") as file:
+                            built[key] = tomllib.load(file)["package"]["name"]
+                        pending.append(path)
+    return built
+
+
+def data_files() -> list[tuple[list[str], list[str]]]:
+    """The entries of DATA_FILES in xtask/src/verify.rs, each as its files and its members."""
+    source = (ci.REPOSITORY / "xtask" / "src" / "verify.rs").read_text()
+    block = source[source.index("pub const DATA_FILES") :]
+    block = block[: block.index("\n];\n")]
+    entries = [
+        (re.findall(r'"([^"]+)"', entry.group(1)), re.findall(r'"([^"]+)"', entry.group(2)))
+        for entry in re.finditer(r"DataFiles \{\s*files: &\[(.*?)\],\s*members: &\[(.*?)\],", block, re.DOTALL)
+    ]
+    if len(entries) != block.count("DataFiles {"):
+        raise AssertionError("an entry of DATA_FILES that this test cannot read; update data_files")
+    return entries
+
+
+# What makes the compiler read another file: the include macros and the path attribute, with the path as a string literal.
+COMPILED_IN = re.compile(r'\b(include|include_str|include_bytes)!\s*\(\s*"([^"\\]+)"\s*\)|#\[\s*path\s*=\s*"([^"\\]+)"\s*\]')
+
+
+def compiled_in() -> set[Path]:
+    """Every file that the fuzz workspace's Rust files make the compiler read from elsewhere, and those that the files reached through a path attribute make it read in turn."""
+    pending = sorted((ci.FUZZ / "src").glob("**/*.rs")) + sorted((ci.FUZZ / "fuzz_targets").glob("**/*.rs"))
+    seen: set[Path] = set()
+    found: set[Path] = set()
+    while pending:
+        file = pending.pop()
+        if file in seen:
+            continue
+        seen.add(file)
+        source = file.read_text()
+        matches = list(COMPILED_IN.finditer(source))
+        # Every use must be one that this test reads, with its path written out as a plain string.
+        written = len(re.findall(r"\binclude(?:_str|_bytes)?!", source)) + len(re.findall(r"#\[\s*path\b", source))
+        if len(matches) != written:
+            raise AssertionError(f"{file}: an include macro or a path attribute whose path this test cannot read")
+        for match in matches:
+            target = (file.parent / (match.group(2) or match.group(3))).resolve()
+            found.add(target)
+            if match.group(3):
+                pending.append(target)
+    return found
+
+
+def fuzzed(path: Path) -> bool:
+    """Whether a file of this repository lies in a fuzzed path."""
+    return ci.fuzzed_entry(path.resolve().relative_to(ci.REPOSITORY).as_posix().encode()) is not None
+
+
+class FuzzedPaths(Isolated):
+    """The list of fuzzed paths is complete (CORE-015, AC-2): every crate, folder and file that can change what the targets build, read or run lies in it."""
+
+    def test_names_the_entry_that_a_path_lies_in(self) -> None:
+        for name, entry in (
+            ("lab/bayan-lab/src/lib.rs", "lab/bayan-lab/"),
+            ("lab/bayan-lab-layout/src/lib.rs", "lab/bayan-lab-layout/"),
+            ("lab/bayan-labx", None),
+            ("Cargo.toml", "Cargo.toml"),
+            ("crates/Cargo.toml", None),
+            ("Cargo.lock", None),
+            (".github/workflows/fuzz.yml", ".github/workflows/fuzz.yml"),
+            (".github/workflows/verify.yml", None),
+            (".gitattributes", ".gitattributes"),
+            ("crates/.gitattributes", ".gitattributes"),
+            (".github/workflows/.gitattributes", ".gitattributes"),
+            ("lab/schema/samples/.gitattributes", "lab/schema/samples/"),
+            ("spikes/.gitattributes", None),
+            ("xtask/.gitattributes", None),
+            ("fuzz", None),
+            ("fuzz/a\nb", "fuzz/"),
+            ("rust-toolchain", "rust-toolchain"),
+            ("rust-toolchain.toml", "rust-toolchain.toml"),
+            ("rust-toolchain.toml.orig", None),
+            ("crates/rust-toolchain", None),
+            (".clippy.toml", ".clippy.toml"),
+            ("fuzz/.clippy.toml", "fuzz/"),
+        ):
+            self.assertEqual(ci.fuzzed_entry(name.encode()), entry, name)
+
+    def test_the_fuzzed_paths_hold_every_file_that_chooses_the_toolchain_or_clippys_settings(self) -> None:
+        # The job runs rustup and Clippy in the root folder: rustup reads rust-toolchain before rust-toolchain.toml, and Clippy .clippy.toml before clippy.toml.
+        for name in ("rust-toolchain", "rust-toolchain.toml", ".clippy.toml", "clippy.toml"):
+            self.assertIn(name, ci.FUZZED_PATHS)
+
+    def test_the_fuzzed_paths_hold_every_crate_that_the_targets_build(self) -> None:
+        built = built_crates()
+        self.assertLessEqual({"crates/bayan-opc", "crates/bayan-units", "lab/bayan-lab", "lab/bayan-lab-compare"}, set(built))
+        for folder in built:
+            self.assertIn(folder + "/", ci.FUZZED_PATHS)
+
+    def test_the_fuzzed_paths_hold_every_file_that_the_seeds_come_from(self) -> None:
+        opened: list[Path] = []
+        real = io.open
+
+        def recording(file, *arguments, **options):  # type: ignore[no-untyped-def]
+            if isinstance(file, (str, os.PathLike)):
+                opened.append(Path(file).resolve())
+            return real(file, *arguments, **options)
+
+        with mock.patch("io.open", recording):
+            ci.seeds(self.folder / "seeds")
+        read = {path for path in opened if path.is_relative_to(ci.REPOSITORY)}
+        self.assertIn((ci.LAYOUT_SAMPLES / "engine.json").resolve(), read)
+        self.assertIn(next(ci.DOCUMENTS.glob("*.docx")).resolve(), read)
+        for path in read:
+            self.assertTrue(fuzzed(path), path)
+
+    def test_the_fuzzed_paths_hold_every_file_compiled_in_from_elsewhere(self) -> None:
+        names = set(built_crates().values())
+        listed = [Path(ci.REPOSITORY / file) for files, members in data_files() if names & set(members) for file in files]
+        self.assertIn(ci.LAYOUT_SAMPLES / "word.json", listed)
+        compiled = compiled_in()
+        self.assertIn((ci.REPOSITORY / "crates" / "bayan-engine" / "tests" / "engine" / "support" / "schema_validator.rs").resolve(), compiled)
+        self.assertIn((ci.FUZZ / "Cargo.lock").resolve(), compiled)
+        for path in listed + sorted(compiled):
+            self.assertTrue(fuzzed(path), path)
+
+    def test_each_check_of_the_list_fails_without_its_entry(self) -> None:
+        # The checks above would notice a missing entry: without bayan-units, the crates; without the samples, the seeds and bayan-lab-layout's data files; without bayan-engine, the schema validator that the harness compiles in.
+        for missing, checks in (
+            ("crates/bayan-units/", [self.test_the_fuzzed_paths_hold_every_crate_that_the_targets_build]),
+            ("lab/schema/samples/", [self.test_the_fuzzed_paths_hold_every_file_that_the_seeds_come_from, self.test_the_fuzzed_paths_hold_every_file_compiled_in_from_elsewhere]),
+            ("crates/bayan-engine/", [self.test_the_fuzzed_paths_hold_every_file_compiled_in_from_elsewhere]),
+        ):
+            with mock.patch.object(ci, "FUZZED_PATHS", tuple(entry for entry in ci.FUZZED_PATHS if entry != missing)):
+                for check in checks:
+                    with self.subTest(missing=missing, check=check.__name__), self.assertRaises(AssertionError):
+                        check()
+
+    def test_no_file_that_git_tracks_in_the_fuzzed_paths_is_a_symbolic_link(self) -> None:
+        # A link would let a file outside the fuzzed paths change what the targets read.
+        listed = subprocess.run(["git", "-C", str(ci.REPOSITORY), "ls-files", "--stage", "-z"], capture_output=True, check=True).stdout
+        entries = [entry.partition(b"\t") for entry in listed.split(b"\0") if entry]
+        self.assertGreater(len(entries), 100)
+        links = [name for info, _, name in entries if info.split()[0] == b"120000" and ci.fuzzed_entry(name)]
+        self.assertEqual(links, [])
+
+
+def workflow_steps() -> list[dict[str, str]]:
+    """The steps of fuzz.yml's job in order, each as its keys and their values as written (the lines of a block below a key joined to it), read from the block style that the workflow uses."""
+    lines = (ci.REPOSITORY / ".github" / "workflows" / "fuzz.yml").read_text().splitlines()
+    steps: list[dict[str, str]] = []
+    key = ""
+    for line in lines[lines.index("    steps:") + 1 :]:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not line.startswith("      "):
+            break
+        if line.startswith("      - "):
+            steps.append({})
+            line = "        " + line[8:]
+        if not line.startswith("         "):
+            key, _, value = line.strip().partition(":")
+            steps[-1][key] = value.strip()
+        else:
+            steps[-1][key] = (steps[-1][key] + "\n" + line.strip()).strip()
+    return steps
+
+
+class Workflow(Isolated):
+    """The order and the conditions of fuzz.yml's steps (CORE-015)."""
+
+    # The Clippy step's command, with the two lints with which the main workspace enforces its rule for exceptions.
+    CLIPPY = "cargo clippy --manifest-path fuzz/Cargo.toml --all-targets --locked -- -D warnings -D clippy::allow_attributes -D clippy::allow_attributes_without_reason"
+
+    def test_the_decision_follows_the_checks_and_every_later_step_but_the_corpus_ones_depends_on_it(self) -> None:
+        steps = workflow_steps()
+        runs = [step.get("run", "") for step in steps]
+        decision = next(index for index, step in enumerate(steps) if step.get("id") == "decide")
+        self.assertEqual(runs[decision], "python3 -I fuzz/ci.py decide")
+        # Before the decision, every step runs on every run: the checkout, the stable toolchain, the supply-chain checks and the tests of this helper.
+        for command in ("cargo xtask check-exact-pins", "cargo xtask check-lockfile-age", "python3 -I -m unittest discover --start-directory fuzz --pattern 'test_*.py'"):
+            self.assertIn(command, runs[:decision])
+        for step in steps[: decision + 1]:
+            self.assertNotIn("if", step, step["name"])
+        # After it, every step runs only if the decision is to fuzz, with a condition that a missing or unexpected output does not skip; minimizing and saving keep their own conditions, which a skipped fuzzing step fails.
+        later = steps[decision + 1 :]
+        self.assertGreaterEqual(len(later), 9)
+        for step in later:
+            if step["name"] in ("Minimize the corpora", "Save the corpora for the next run"):
+                self.assertIn("steps.fuzz.outcome == 'success'", step["if"])
+            else:
+                self.assertEqual(step.get("if"), f"${{{{ steps.decide.outputs.fuzz != '{ci.NOTHING_TO_FUZZ}' }}}}", step["name"])
+
+    def test_no_failure_of_the_job_or_of_a_step_is_ignored(self) -> None:
+        # `continue-on-error` on the job, or on the decision, Clippy, the build, the harness's tests or the fuzzing, would let the check pass with failing targets, so the workflow has it nowhere, in any letter case. The gate's strict reader of workflows (xtask/src/workflows/strict.rs) refuses quoted keys, flow mappings, anchors and aliases in every workflow, so the key can only be written as it is here.
+        lines = (ci.REPOSITORY / ".github" / "workflows" / "fuzz.yml").read_text().splitlines()
+        self.assertEqual([line for line in lines if "continue-on-error" in line.lower() and not line.lstrip().startswith("#")], [])
+        steps = workflow_steps()
+        self.assertGreaterEqual(len(steps), 15)
+        for step in steps:
+            self.assertNotIn("continue-on-error", {key.lower() for key in step}, step["name"])
+
+    def test_the_workflow_lints_the_fuzz_workspace_after_the_checks_and_before_the_build(self) -> None:
+        runs = [step.get("run", "") for step in workflow_steps()]
+        self.assertEqual(runs.count(self.CLIPPY), 1)
+        clippy = runs.index(self.CLIPPY)
+        build = next(index for index, run in enumerate(runs) if "fuzz build" in run)
+        self.assertLess(max(runs.index("cargo xtask check-exact-pins"), runs.index("cargo xtask check-lockfile-age")), clippy)
+        self.assertLess(clippy, build)
+        for option in ("-D warnings", "-D clippy::allow_attributes ", "-D clippy::allow_attributes_without_reason"):
+            self.assertIn(option, self.CLIPPY + " ")
+
+
+# A character literal of Rust, such as 'x', '\n' or '\u{301}', where a quote that starts none starts a lifetime or a label.
+CHARACTER = re.compile(r"'(?:[^'\\\n]|\\(?:[nrt\\0'\"]|x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]{1,6}\}))'")
+# The start of a raw string, raw byte string or raw C string, with its hashes: r"…", r#"…"#, br##"…"##, cr"…".
+RAW_STRING = re.compile(r'(?<![A-Za-z0-9_])[bc]?r(#*)"')
+# A lint attribute that lowers a level, also as a raw identifier, before its parenthesis: `allow` and `expect`, and `warn`, which undoes the Clippy step's `-D warnings` for what it names (tightening uses `deny` or `forbid`, which stay).
+EXCEPTION = re.compile(r"(?<![A-Za-z0-9_])(?:r#)?(?:allow|expect|warn)\s*\(")
+# The identifier `clippy`, also as a raw identifier, and not a lifetime, with what follows it.
+CLIPPY = re.compile(r"(?<![A-Za-z0-9_'])(?:r#)?clippy(?![A-Za-z0-9_])")
+
+
+def rust_code(text: str) -> str:
+    """`text`, a Rust file, with its comments (doc comments among them) and the contents of its string and character literals blanked out, so that only code remains to be searched."""
+    out: list[str] = []
+    position = 0
+    while position < len(text):
+        rest = text[position:]
+        if rest.startswith("//"):
+            end = text.find("\n", position)
+            position = len(text) if end < 0 else end
+        elif rest.startswith("/*"):
+            # Block comments nest.
+            depth, position = 1, position + 2
+            while depth and position < len(text):
+                if text.startswith("/*", position):
+                    depth, position = depth + 1, position + 2
+                elif text.startswith("*/", position):
+                    depth, position = depth - 1, position + 2
+                else:
+                    position += 1
+            out.append(" ")
+        elif raw := RAW_STRING.match(text, position):
+            end = text.find('"' + raw.group(1), raw.end())
+            position = len(text) if end < 0 else end + 1 + len(raw.group(1))
+            out.append('""')
+        elif text[position] == '"':
+            position += 1
+            while position < len(text) and text[position] != '"':
+                position += 2 if text[position] == "\\" else 1
+            position += 1
+            out.append('""')
+        elif text[position] == "'" and (character := CHARACTER.match(text, position)):
+            position = character.end()
+            out.append("' '")
+        else:
+            out.append(text[position])
+            position += 1
+    return "".join(out)
+
+
+def lint_exceptions(text: str) -> list[str]:
+    """The attributes of `text`, a Rust file, that lower a lint's level with `allow`, `expect` or `warn`: outer and inner ones, written with or without spaces between `#`, `!` and `[`, also inside `cfg_attr`; comments and strings do not count. It reads the attributes as they are written: one that a macro assembles from tokens handed in separately is not seen."""
+    code, found = rust_code(text), []
+    for start in re.finditer(r"#\s*!?\s*\[", code):
+        depth, end = 0, start.end() - 1
+        for end in range(start.end() - 1, len(code)):
+            depth += {"[": 1, "(": 1, "{": 1, "]": -1, ")": -1, "}": -1}.get(code[end], 0)
+            if depth == 0:
+                break
+        attribute = code[start.start() : end + 1]
+        if EXCEPTION.search(attribute):
+            found.append(" ".join(attribute.split()))
+    return found
+
+
+def bare_clippy(text: str) -> list[int]:
+    """The lines of `text`, a Rust file, where the identifier `clippy` stands without `::` after it, outside comments, strings and character literals, as the gate's preflight finds it in the main workspace (xtask/src/sources.rs): Clippy sets the condition `clippy` and a normal build does not, so code under `#[cfg(not(clippy))]`, `cfg_attr(clippy, …)` or `cfg!(clippy)` is compiled by cargo-fuzz but never linted, and every lint path starts with `clippy::`."""
+    code = rust_code(text)
+    return [code.count("\n", 0, found.start()) + 1 for found in CLIPPY.finditer(code) if not code[found.end() :].lstrip().startswith("::")]
+
+
+def build_settings(manifest: str) -> list[str]:
+    """The settings of `manifest`, a Cargo.toml, that give a package code that runs while it is built: a `build` key (a build script, which could set CLIPPY_CONF_DIR for its crate or declare the condition `fuzzing` that hides code from the Clippy step) and `proc-macro = true` (a procedural macro, which can write any code)."""
+    data = tomllib.loads(manifest)
+    package, library = data.get("package"), data.get("lib")
+    found = []
+    if isinstance(package, dict) and "build" in package:
+        found.append("package.build")
+    if isinstance(library, dict) and (library.get("proc-macro") is True or library.get("proc_macro") is True):
+        found.append("lib.proc-macro")
+    return found
+
+
+def lints_tables(manifest: str) -> list[str]:
+    """The lint tables of `manifest`, a Cargo.toml: `[lints]` and `[workspace.lints]`, in whatever form TOML writes them."""
+    data = tomllib.loads(manifest)
+    workspace = data.get("workspace")
+    return [name for name, present in (("lints", "lints" in data), ("workspace.lints", isinstance(workspace, dict) and "lints" in workspace)) if present]
+
+
+def fuzz_workspace_files(suffix: str) -> list[Path]:
+    """The files that Git tracks in this folder, the fuzz workspace, whose names end with `suffix`."""
+    listed = subprocess.run(["git", "-C", str(ci.REPOSITORY), "ls-files", "-z", "--", "fuzz"], capture_output=True, check=True).stdout
+    return [ci.REPOSITORY / os.fsdecode(name) for name in listed.split(b"\0") if name.endswith(suffix.encode())]
+
+
+class FuzzWorkspaceLints(Isolated):
+    """The fuzz workspace has nothing that switches the Clippy step off (CORE-015). The step's `-D clippy::allow_attributes` reports only an outer `#[allow]` and `-D clippy::allow_attributes_without_reason` only an exception without a reason, so an inner `#![allow(…, reason = "…")]`, a crate's `#![expect(clippy::all, reason = "…")]`, a `#![warn(warnings)]` that undoes `-D warnings`, code under `#[cfg(not(clippy))]`, a `[lints]` table in its Cargo.toml, or a build script or a procedural macro would pass Clippy and switch it off for a file, a target or the workspace. Until the gate's lint audit and preflight reach this workspace (the follow-up FUZZ-LINT-AUDIT), the first exception has to change these tests in a reviewed pull request. They read attributes as they are written in the source: one that a macro assembles, or a metavariable inside an attribute, is left to that follow-up (no macro exists here today, and fuzz/ is code-owned). The file that the harness compiles in from bayan-engine's tests is checked by the gate already."""
+
+    def test_finds_every_form_of_a_lint_exception(self) -> None:
+        for text in (
+            "#[allow(dead_code)]\nfn f() {}",
+            '#![allow(clippy::all, reason = "why")]',
+            '#![expect(warnings, reason = "why")]',
+            '#[expect(clippy::needless_return, reason = "why")]\nfn f() {}',
+            "#[cfg_attr(test, allow(dead_code))]\nfn f() {}",
+            '#![cfg_attr(not(test), expect(unused, reason = "why"))]',
+            "# ! [ allow ( unused ) ]",
+            "mod m {\n    #![allow(unused)]\n}",
+            "#[r#allow(unused)]\nfn f() {}",
+            # `warn` undoes the step's `-D warnings` for what it names: Clippy then prints the warnings and passes.
+            "#![warn(warnings)]",
+            "#[warn(warnings)]\nfn f() {}",
+            "#[warn(clippy::all)]\nfn f() {}",
+            "#[cfg_attr(test, warn(warnings))]\nfn f() {}",
+            "# ! [ warn ( unused ) ]",
+            "#[r#warn(unused)]\nfn f() {}",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(len(lint_exceptions(text)), 1)
+
+    def test_comments_strings_and_other_attributes_are_no_exception(self) -> None:
+        for text in (
+            "// #[allow(dead_code)]\nfn f() {}",
+            "/// An example: #![allow(unused)]\nfn f() {}",
+            "/* #[allow(dead_code)] /* nested */ #[allow(unused)] */\nfn f() {}",
+            'const A: &str = "#[allow(dead_code)]";',
+            'const A: &str = r#"#[allow(dead_code)] "with a quote""#;',
+            "const A: char = '['; fn f<'a>(x: &'a str) -> &'a str { x } const B: char = '\\'';",
+            '#[doc = "allow(dead_code)"]\n#[derive(Debug)]\n#[cfg(test)]\n#[should_panic(expected = "allow(")]\nfn f() {}',
+            "#[deny(unused)]\n#![forbid(unsafe_code)]\nfn allowed() { let expected = allow_list(); let warned = warn_about(); warn(1); }",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(lint_exceptions(text), [])
+
+    def test_no_rust_file_of_the_fuzz_workspace_holds_a_lint_exception(self) -> None:
+        files = fuzz_workspace_files(".rs")
+        self.assertIn(ci.FUZZ / "src" / "lib.rs", files)
+        self.assertIn(ci.FUZZ / "fuzz_targets" / "layout_compare.rs", files)
+        for path in files:
+            self.assertEqual(lint_exceptions(path.read_text()), [], path.relative_to(ci.REPOSITORY))
+
+    def test_finds_the_bare_identifier_clippy(self) -> None:
+        # As the gate's preflight reads it for the main workspace (xtask/src/sources.rs): Clippy sets the condition `clippy`, which a normal build does not, so code under it is compiled by cargo-fuzz but never linted.
+        for text in (
+            "#[cfg(not(clippy))]\npub fn sine(x: f64) -> f64 { x }",
+            "#[cfg(clippy)]\nfn twin() {}",
+            "#[cfg_attr(clippy, path = \"other.rs\")]",
+            "if cfg!(clippy) {}",
+            "m!(clippy);",
+            "#[cfg(not(r#clippy))]",
+            "#[cfg(any(test, clippy))]",
+            "macro_rules! hide { () => { #[cfg(not(clippy))] fn f() {} } }",
+            "let clippy = 1;",
+            "fn clippy() {}",
+            "#[cfg(not(clippy ))]",
+            # A single colon is not a path.
+            "struct S { clippy: u8 }",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(bare_clippy(f"\n{text}\n"), [2])
+
+    def test_paths_comments_strings_and_other_names_are_no_bare_clippy(self) -> None:
+        for text in (
+            "#[expect(clippy::needless_return, reason = \"why\")]",
+            "use clippy :: something;",
+            "clippy /* a comment */ ::lint",
+            "// clippy\n/* #[cfg(not(clippy))] */\n/// Clippy reads clippy.toml",
+            'const A: &str = "clippy"; const B: &[u8] = br#"clippy"#; const C: &str = r"clippy";',
+            "fn f<'clippy>(x: &'clippy str) -> &'clippy str { x }",
+            "let clippy_config = 1; let my_clippy = 2; let clippy2 = 3;",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(bare_clippy(text), [])
+
+    def test_no_rust_file_of_the_fuzz_workspace_uses_the_bare_identifier_clippy(self) -> None:
+        for path in fuzz_workspace_files(".rs"):
+            self.assertEqual(bare_clippy(path.read_text()), [], path.relative_to(ci.REPOSITORY))
+
+    def test_finds_a_build_script_or_a_procedural_macro_in_a_manifest(self) -> None:
+        # A build script runs while the workspace is built and can set CLIPPY_CONF_DIR for its crate through cargo::rustc-env, or declare cargo-fuzz's condition `fuzzing` through cargo::rustc-check-cfg, which hides code under #[cfg(fuzzing)] from the Clippy step; a procedural macro can write any code, which no source check sees.
+        for manifest, settings in (
+            ('[package]\nname = "a"\nbuild = "build.rs"\n', ["package.build"]),
+            ("[package]\nbuild = false\n", ["package.build"]),
+            ('package.build = "generate.rs"\n', ["package.build"]),
+            ("[lib]\nproc-macro = true\n", ["lib.proc-macro"]),
+            ("[lib]\nproc_macro = true\n", ["lib.proc-macro"]),
+            ("lib.proc-macro = true\n", ["lib.proc-macro"]),
+            ("[lib]\nproc-macro = false\n", []),
+            ('[package]\nname = "a"\n[lib]\npath = "src/lib.rs"\n', []),
+        ):
+            with self.subTest(manifest=manifest):
+                self.assertEqual(build_settings(manifest), settings)
+
+    def test_the_fuzz_workspace_has_no_build_script_and_no_procedural_macro(self) -> None:
+        tracked = fuzz_workspace_files(".rs")
+        self.assertEqual([path.relative_to(ci.REPOSITORY) for path in tracked if path.name == "build.rs"], [])
+        for path in fuzz_workspace_files("Cargo.toml"):
+            self.assertEqual(build_settings(path.read_text()), [], path.relative_to(ci.REPOSITORY))
+
+    def test_finds_a_lint_table_in_any_form(self) -> None:
+        for manifest, tables in (
+            ('[lints.clippy]\nneedless_return = "allow"\n', ["lints"]),
+            ('[lints.rust]\ndead_code = "allow"\n', ["lints"]),
+            ("[lints]\nworkspace = true\n", ["lints"]),
+            ('[package]\nname = "a"\nlints.rust.dead_code = "allow"\n', []),
+            ('lints.rust.dead_code = "allow"\n', ["lints"]),
+            ('[workspace.lints.clippy]\nall = "allow"\n', ["workspace.lints"]),
+            ('[workspace]\nmembers = ["."]\n', []),
+        ):
+            with self.subTest(manifest=manifest):
+                self.assertEqual(lints_tables(manifest), tables)
+
+    def test_no_manifest_of_the_fuzz_workspace_has_a_lint_table(self) -> None:
+        manifests = fuzz_workspace_files("Cargo.toml")
+        self.assertIn(ci.FUZZ / "Cargo.toml", manifests)
+        for path in manifests:
+            self.assertEqual(lints_tables(path.read_text()), [], path.relative_to(ci.REPOSITORY))
 
 
 class Commands(Isolated):

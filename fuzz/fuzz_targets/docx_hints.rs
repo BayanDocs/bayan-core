@@ -91,8 +91,17 @@ fuzz_target!(|data: &[u8]| {
         let breaks = &agreement.hints;
         assert_eq!(breaks.total, u64::try_from(hints.breaks.len()).unwrap());
         assert!(breaks.agreed <= breaks.total.min(u64::from(candidate.page_count)));
-        let counted: u64 = breaks.agreed_breaks.iter().map(|range| range[1] - range[0]).sum();
+        let counted: u64 = breaks
+            .agreed_breaks
+            .iter()
+            .map(|range| range[1] - range[0])
+            .sum();
         assert_eq!(counted, breaks.agreed);
-        assert!(breaks.agreed_breaks.iter().all(|range| range[0] < range[1] && range[1] <= breaks.total));
+        assert!(
+            breaks
+                .agreed_breaks
+                .iter()
+                .all(|range| range[0] < range[1] && range[1] <= breaks.total)
+        );
     }
 });
