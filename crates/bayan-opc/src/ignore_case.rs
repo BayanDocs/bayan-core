@@ -1,6 +1,7 @@
 //! Comparing names without regard to the case of ASCII letters, as packages compare them (ECMA-376 Part 2 §6.2.2.3), on the names themselves. Nothing here makes a lower-case copy of a name: a package may hold ten thousand names of a kilobyte each, and a copy of each that only serves to compare it would cost as much memory as the names.
 
 use core::cmp::Ordering;
+use core::fmt;
 use core::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -19,6 +20,12 @@ impl SharedName {
     /// The name as written.
     pub(crate) fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+impl fmt::Debug for SharedName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.as_str(), f)
     }
 }
 
@@ -54,29 +61,31 @@ impl Hash for SharedName {
     }
 }
 
-/// The length of the beginning that `left` and `right` share but for the case of ASCII letters.
-pub(crate) fn common_beginning(left: &[u8], right: &[u8]) -> usize {
-    let (left_pieces, _) = left.as_chunks::<PIECE>();
-    let (right_pieces, _) = right.as_chunks::<PIECE>();
-    let pieces = left_pieces
-        .iter()
-        .zip(right_pieces)
-        .take_while(|(left, right)| left.eq_ignore_ascii_case(*right))
-        .count();
-    let rest = |name| <[u8]>::get(name, pieces * PIECE..).unwrap_or_default();
-    let bytes = rest(left)
-        .iter()
-        .zip(rest(right))
-        .take_while(|(left, right)| left.eq_ignore_ascii_case(right))
-        .count();
-    pieces * PIECE + bytes
+/// What is left of `left` and of `right` after the beginning that they share but for the case of ASCII letters.
+pub(crate) fn after_common_beginning<'a>(
+    mut left: &'a [u8],
+    mut right: &'a [u8],
+) -> (&'a [u8], &'a [u8]) {
+    // Pieces first, because names may share hundreds of bytes. Pieces that are the same are mostly spelled alike, which is found out faster.
+    while let Some((left_piece, left_rest)) = left.split_first_chunk::<PIECE>()
+        && let Some((right_piece, right_rest)) = right.split_first_chunk::<PIECE>()
+        && (left_piece == right_piece || left_piece.eq_ignore_ascii_case(right_piece))
+    {
+        (left, right) = (left_rest, right_rest);
+    }
+    while let Some((left_byte, left_rest)) = left.split_first()
+        && let Some((right_byte, right_rest)) = right.split_first()
+        && left_byte.eq_ignore_ascii_case(right_byte)
+    {
+        (left, right) = (left_rest, right_rest);
+    }
+    (left, right)
 }
 
 /// The bytes in which `left` and `right` first differ, in lower case; `None` in place of the byte of a name that has ended there. The names are the same but for the case of ASCII letters exactly when both are `None`.
 pub(crate) fn first_difference(left: &str, right: &str) -> (Option<u8>, Option<u8>) {
-    let (left, right) = (left.as_bytes(), right.as_bytes());
-    let same = common_beginning(left, right);
-    let next = |name| <[u8]>::get(name, same).map(u8::to_ascii_lowercase);
+    let (left, right) = after_common_beginning(left.as_bytes(), right.as_bytes());
+    let next = |rest: &[u8]| rest.first().map(u8::to_ascii_lowercase);
     (next(left), next(right))
 }
 

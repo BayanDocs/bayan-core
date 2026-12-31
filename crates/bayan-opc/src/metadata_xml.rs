@@ -9,6 +9,8 @@
 //!
 //! Writing is plain text, assembled by the models from the original text and new entries, with bayan-xml's rules for escaping, characters and names ([`escape_attribute`], [`escape_text`], [`is_xml_character`], [`is_ncname`]), which exist once, there.
 
+use std::ops::Range;
+
 use bayan_xml::{Event, Reader, Source};
 
 use crate::{Error, LimitError, Limits, XmlError, XmlErrorKind};
@@ -25,6 +27,15 @@ pub(crate) struct Document {
     pub(crate) text: String,
     /// The encoding of the original bytes.
     pub(crate) encoding: Encoding,
+}
+
+/// How a model writes one of its entries.
+#[derive(Clone, Debug)]
+pub(crate) enum Written {
+    /// As it was read: the element at this place in the original text.
+    Original(Range<usize>),
+    /// Anew, after this white space, copied from its neighbours.
+    New { indent: String },
 }
 
 /// Reads a metadata part, the content of the ZIP entry at `entry` (if known), within `limits`: first its size against [`Limits::max_metadata_size`], then its XML with bayan-xml, whose nodes it counts against `nodes`, a budget that the metadata parts of one package share.

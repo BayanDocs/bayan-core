@@ -15,7 +15,7 @@ pub use crc32::crc32;
 
 use core::cmp::Ordering;
 
-use crate::ignore_case::common_beginning;
+use crate::ignore_case::after_common_beginning;
 use crate::percent;
 
 /// How an entry's data is stored. These are the only two methods packages may use (ECMA-376 Part 2 §7.3.6).
@@ -133,8 +133,7 @@ pub(crate) fn compare_keys(left: &str, right: &str) -> Ordering {
     let after = |name, length| <[u8]>::get(name, length..).unwrap_or_default();
     let (mut left, mut right) = (left.as_bytes(), right.as_bytes());
     loop {
-        let same = common_beginning(left, right);
-        (left, right) = (after(left, same), after(right, same));
+        (left, right) = after_common_beginning(left, right);
         if starts_with_encoded(right, left) {
             (left, right) = (after(left, 1), after(right, 3));
         } else if starts_with_encoded(left, right) {

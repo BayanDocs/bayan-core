@@ -141,11 +141,6 @@ impl PartName {
         let rank = |byte: Option<u8>| byte.map(|byte| (byte != b'/', byte));
         rank(left).cmp(&rank(right))
     }
-
-    /// The key that decides equivalence: the name with ASCII letters in lower case.
-    pub(crate) fn key(&self) -> String {
-        self.as_str().to_ascii_lowercase()
-    }
 }
 
 impl fmt::Debug for PartName {
