@@ -1,5 +1,7 @@
 //! The core properties part: title, author, dates and the other package metadata of ECMA-376 Part 2 §8, read and written minimally, as text.
 
+use std::borrow::Cow;
+
 use bayan_xml::Event;
 
 use crate::content_types::DECLARATION;
@@ -132,14 +134,14 @@ impl CoreProperties {
     /// [`Error::Limit`] if it is larger than [`Limits::max_metadata_size`], [`Error::Xml`] if it is not acceptable XML or has more than [`Limits::max_xml_nodes`] nodes, and [`PackageError::CoreProperties`] if the root is not `coreProperties` or a property appears twice (§8.3.4.1: core properties are not repeatable).
     pub fn parse(bytes: &[u8], limits: &Limits) -> Result<Self, Error> {
         let mut nodes = limits.max_xml_nodes;
-        CoreProperties::parse_entry(bytes, limits, None, &mut nodes)
+        CoreProperties::parse_entry(bytes.into(), limits, None, &mut nodes)
     }
 
     /// Reads the part at ZIP entry `entry` (if known), counting its XML nodes against `nodes`, a budget that the metadata parts of one package share.
     ///
     /// The part is read event by event: the text of each property is collected while its element is read, and everything else is dropped as soon as it is read. Its rules are checked in the order of the document, the root element first; the first rule broken is the error, unless the part is not acceptable XML at all, which comes first.
     pub(crate) fn parse_entry(
-        bytes: &[u8],
+        bytes: Cow<'_, [u8]>,
         limits: &Limits,
         entry: Option<usize>,
         nodes: &mut usize,

@@ -1,5 +1,6 @@
 //! Relationships parts, which connect the package and its parts to other parts and to external resources (ECMA-376 Part 2 §6.5).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, btree_map};
 use std::ops::Range;
 use std::sync::Arc;
@@ -166,14 +167,14 @@ impl Relationships {
     /// [`Error::Limit`] if it is larger than [`Limits::max_metadata_size`], [`Error::Xml`] if it is not acceptable XML or has more than [`Limits::max_xml_nodes`] nodes, and [`PackageError::Relationships`] if it breaks a rule of §6.5: an unexpected root, element or text, a missing `Id`, `Type` or `Target`, an invalid `TargetMode`, two relationships with one `Id`, or an `xml:base` attribute.
     pub fn parse(bytes: &[u8], limits: &Limits) -> Result<Self, Error> {
         let mut nodes = limits.max_xml_nodes;
-        Relationships::parse_entry(bytes, limits, None, &mut nodes)
+        Relationships::parse_entry(bytes.into(), limits, None, &mut nodes)
     }
 
     /// Reads the part at ZIP entry `entry` (if known), counting its XML nodes against `nodes`, a budget that the metadata parts of one package share.
     ///
     /// The part is read event by event, and only the relationships, the spans of the elements from other namespaces and the text between them are kept. Its rules are checked in this order, as when the whole part was parsed before it was read: the root element; then an `xml:base` attribute anywhere in the part; then the relationships, the elements from other namespaces and the text between them, in the order of the document, and within a relationship its content before its attributes. The first rule broken is the error, unless the part is not acceptable XML at all, which comes first.
     pub(crate) fn parse_entry(
-        bytes: &[u8],
+        bytes: Cow<'_, [u8]>,
         limits: &Limits,
         entry: Option<usize>,
         nodes: &mut usize,

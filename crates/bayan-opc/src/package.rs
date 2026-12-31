@@ -78,7 +78,7 @@ impl<'a> Package<'a> {
         let mut metadata_size = 0;
         let mut nodes = limits.max_xml_nodes;
         let content_types = ContentTypes::parse_entry(
-            &read_metadata(&zip, content_types_entry, limits, &mut metadata_size)?,
+            read_metadata(&zip, content_types_entry, limits, &mut metadata_size)?.into(),
             limits,
             Some(content_types_entry),
             &mut nodes,
@@ -99,7 +99,7 @@ impl<'a> Package<'a> {
                 return Err(invalid(RelationshipsError::RelationshipsOfRelationshipsPart).into());
             }
             let relationships = Relationships::parse_entry(
-                &read_metadata(&zip, part.entry, limits, &mut metadata_size)?,
+                read_metadata(&zip, part.entry, limits, &mut metadata_size)?.into(),
                 limits,
                 Some(part.entry),
                 &mut nodes,
@@ -199,7 +199,8 @@ impl<'a> Package<'a> {
         let mut metadata_size = self.metadata_size;
         let bytes = read_metadata(&self.zip, part.entry, &self.limits, &mut metadata_size)?;
         let mut nodes = self.nodes_left;
-        CoreProperties::parse_entry(&bytes, &self.limits, Some(part.entry), &mut nodes).map(Some)
+        CoreProperties::parse_entry(bytes.into(), &self.limits, Some(part.entry), &mut nodes)
+            .map(Some)
     }
 
     /// The ZIP container, for access to individual entries.

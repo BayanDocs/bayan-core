@@ -1,5 +1,6 @@
 //! The content types stream, `[Content_Types].xml`, which gives every part its media type (ECMA-376 Part 2 §7.2.3).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, btree_map};
 use std::ops::Range;
 
@@ -127,14 +128,14 @@ impl ContentTypes {
     /// [`Error::Limit`] if it is larger than [`Limits::max_metadata_size`], [`Error::Xml`] if it is not acceptable XML or has more than [`Limits::max_xml_nodes`] nodes, and [`PackageError::ContentTypes`] if it breaks a rule of §7.2.3: an unexpected element, attribute or text (the stream may not use extensions), a missing attribute, an invalid extension, media type or part name, or two entries for the same extension or part.
     pub fn parse(bytes: &[u8], limits: &Limits) -> Result<Self, Error> {
         let mut nodes = limits.max_xml_nodes;
-        ContentTypes::parse_entry(bytes, limits, None, &mut nodes)
+        ContentTypes::parse_entry(bytes.into(), limits, None, &mut nodes)
     }
 
     /// Reads the part at ZIP entry `entry` (if known), counting its XML nodes against `nodes`, a budget that the metadata parts of one package share.
     ///
     /// The stream is read event by event, and only the entries and the text between them are kept. The rules are checked in the order of the document: the root element first, then each entry and the text between the entries, and within an entry its content before its attributes; the first rule broken is the error, unless the stream is not acceptable XML at all, which comes first.
     pub(crate) fn parse_entry(
-        bytes: &[u8],
+        bytes: Cow<'_, [u8]>,
         limits: &Limits,
         entry: Option<usize>,
         nodes: &mut usize,

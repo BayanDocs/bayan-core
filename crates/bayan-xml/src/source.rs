@@ -77,9 +77,23 @@ impl<'a> Source<'a> {
         })
     }
 
+    /// The source with its own copy of the text, so that the bytes it was decoded from can be released: text decoded from UTF-16 is such a copy already and is moved, and UTF-8 text, which is borrowed from the bytes, is copied.
+    pub fn into_owned(self) -> Source<'static> {
+        Source {
+            text: Cow::Owned(self.text.into_owned()),
+            encoding: self.encoding,
+            declaration: self.declaration,
+        }
+    }
+
     /// The decoded text.
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// The decoded text, for a caller that keeps it: moved if the source has a copy of its own ([`Source::into_owned`]), copied if it is borrowed from the bytes.
+    pub fn into_text(self) -> String {
+        self.text.into_owned()
     }
 
     /// The encoding of the bytes.
