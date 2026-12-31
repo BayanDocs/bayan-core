@@ -108,7 +108,7 @@ fn xml_limits(limits: &Limits) -> bayan_xml::Limits {
         max_depth: limits.max_xml_depth,
         max_attributes: limits.max_xml_attributes,
         max_name_length: limits.max_xml_name_length,
-        // Every namespace that a part declares takes an attribute, a node, so the node budget bounds them already; and bayan-xml keeps each namespace name once, however many elements use it, and however long it is within the part's size.
+        // Every namespace that a part declares takes an attribute, a node, so the node budget bounds them already. However many elements use a namespace, bayan-xml keeps its name only as a piece of the part's text; a name that it had to copy, one that holds a line break or a character reference for example, it keeps as two copies until the part has been read, which the documented memory bound counts.
         max_namespaces: limits.max_xml_nodes,
         max_namespace_name_length: limits.max_metadata_size,
         // The plain reader does not read Markup Compatibility attributes.
