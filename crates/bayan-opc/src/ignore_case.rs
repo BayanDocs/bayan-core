@@ -21,6 +21,14 @@ pub(crate) fn common_beginning(left: &[u8], right: &[u8]) -> usize {
     pieces * PIECE + bytes
 }
 
+/// The bytes in which `left` and `right` first differ, in lower case; `None` in place of the byte of a name that has ended there. The names are the same but for the case of ASCII letters exactly when both are `None`.
+pub(crate) fn first_difference(left: &str, right: &str) -> (Option<u8>, Option<u8>) {
+    let (left, right) = (left.as_bytes(), right.as_bytes());
+    let same = common_beginning(left, right);
+    let next = |name| <[u8]>::get(name, same).map(u8::to_ascii_lowercase);
+    (next(left), next(right))
+}
+
 /// Every sequence of at most `longest` of `pieces`, joined, the empty one included: for tests that compare the names of a small world with each other.
 #[cfg(test)]
 pub(crate) fn every_sequence(pieces: &[&str], longest: usize) -> Vec<String> {

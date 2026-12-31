@@ -1,5 +1,6 @@
 //! Packages: reading a whole package, and writing one that copies untouched parts unchanged.
 
+use core::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use crate::content_types::{self, ContentTypes};
@@ -20,20 +21,19 @@ pub struct Package<'a> {
     content_types_entry: usize,
     /// The parts, in the order of the ZIP archive.
     parts: Vec<Part>,
-    /// The position in `parts` of each part, by its key.
-    index: BTreeMap<String, usize>,
-    /// The relationships of each source that has a relationships part.
-    relationships: BTreeMap<RelationshipSource, Relationships>,
+    /// The positions in `parts`, in the order of [`PartName::compare_as_paths`], to find a part by its name.
+    index: Vec<usize>,
     /// What opening used of the two budgets that the metadata parts share, [`Limits::max_metadata_total_size`] and [`Limits::max_xml_nodes`], so that [`Package::core_properties`] reads within the rest.
     metadata_size: u64,
     nodes_left: usize,
 }
 
-/// A part of a package: its name and the ZIP entry that holds it.
-#[derive(Clone, Debug)]
+/// A part of a package: its name, the ZIP entry that holds it and, if it is a relationships part, the relationships in it.
+#[derive(Debug)]
 struct Part {
     name: PartName,
     entry: usize,
+    relationships: Option<Box<Relationships>>,
 }
 
 impl<'a> Package<'a> {
@@ -46,7 +46,6 @@ impl<'a> Package<'a> {
         let zip = ZipArchive::new(data, limits)?;
         let mut content_types_entry = None;
         let mut parts = Vec::new();
-        let mut index = BTreeMap::new();
         for (entry, zip_entry) in zip.entries().iter().enumerate() {
             if zip_entry.is_folder() {
                 continue;
@@ -59,17 +58,20 @@ impl<'a> Package<'a> {
                 content_types_entry = Some(entry);
                 continue;
             }
-            let Ok(part_name) = PartName::from_zip_name(name) else {
+            let Ok(name) = PartName::from_zip_name(name) else {
                 continue;
             };
-            // The ZIP layer already refuses names that are equivalent, so every key is new.
-            index.insert(part_name.key().to_owned(), parts.len());
             parts.push(Part {
-                name: part_name,
+                name,
                 entry,
+                relationships: None,
             });
         }
-        check_derivable(&parts, &index)?;
+        // The ZIP layer already refuses names that are equivalent, so no two parts have the same place in this order.
+        let mut sorted: Vec<(usize, &Part)> = parts.iter().enumerate().collect();
+        sorted.sort_unstable_by(|(_, left), (_, right)| left.name.compare_as_paths(&right.name));
+        check_derivable(sorted.iter().map(|&(_, part)| part))?;
+        let index = sorted.into_iter().map(|(position, _)| position).collect();
 
         let content_types_entry = content_types_entry.ok_or(PackageError::MissingContentTypes)?;
         // The budgets that the content types stream and every relationships part share.
@@ -82,8 +84,7 @@ impl<'a> Package<'a> {
             &mut nodes,
         )?;
 
-        let mut relationships = BTreeMap::new();
-        for part in &parts {
+        for part in &mut parts {
             let Some(source) = part.name.relationships_source() else {
                 continue;
             };
@@ -97,13 +98,13 @@ impl<'a> Package<'a> {
             {
                 return Err(invalid(RelationshipsError::RelationshipsOfRelationshipsPart).into());
             }
-            let parsed = Relationships::parse_entry(
+            let relationships = Relationships::parse_entry(
                 &read_metadata(&zip, part.entry, limits, &mut metadata_size)?,
                 limits,
                 Some(part.entry),
                 &mut nodes,
             )?;
-            relationships.insert(source, parsed);
+            part.relationships = Some(Box::new(relationships));
         }
 
         Ok(Package {
@@ -113,7 +114,6 @@ impl<'a> Package<'a> {
             content_types_entry,
             parts,
             index,
-            relationships,
             metadata_size,
             nodes_left: nodes,
         })
@@ -126,7 +126,7 @@ impl<'a> Package<'a> {
 
     /// Whether the package has a part named `name` (or an equivalent name).
     pub fn contains(&self, name: &PartName) -> bool {
-        self.index.contains_key(name.key())
+        self.find(name).is_some()
     }
 
     /// The position of the ZIP entry that holds the part named `name`.
@@ -135,9 +135,12 @@ impl<'a> Package<'a> {
     }
 
     fn find(&self, name: &PartName) -> Option<&Part> {
-        self.index
-            .get(name.key())
-            .and_then(|&position| self.parts.get(position))
+        let part = |&position: &usize| self.parts.get(position);
+        let place = self.index.binary_search_by(|position| {
+            // Every position in the index is one of `parts`.
+            part(position).map_or(Ordering::Less, |part| part.name.compare_as_paths(name))
+        });
+        self.index.get(place.ok()?).and_then(part)
     }
 
     /// The media type of the part named `name`, from the content types stream.
@@ -162,7 +165,8 @@ impl<'a> Package<'a> {
 
     /// The relationships whose source is `source`, if it has a relationships part.
     pub fn relationships(&self, source: &RelationshipSource) -> Option<&Relationships> {
-        self.relationships.get(source)
+        let part = self.find(&source.relationships_part())?;
+        part.relationships.as_deref()
     }
 
     /// The core properties, from the part that the package's core properties relationship points to; `None` if there is no such relationship.
@@ -172,7 +176,7 @@ impl<'a> Package<'a> {
     /// [`PackageError::CoreProperties`] with [`CorePropertiesError::MultipleCoreProperties`] if there is more than one such relationship (§8.2), or with [`CorePropertiesError::MissingPart`] if it does not point to a part of the package; and the errors of [`CoreProperties::parse`]. The part shares the budgets of the metadata that opening the package parsed: [`LimitError::MetadataTotalTooLarge`] if it uncompresses to more than opening left of [`Limits::max_metadata_total_size`], and [`Error::Xml`] with [`XmlErrorKind::TooManyNodes`](crate::XmlErrorKind::TooManyNodes) if it has more XML nodes than opening left of [`Limits::max_xml_nodes`].
     pub fn core_properties(&self) -> Result<Option<CoreProperties>, Error> {
         let invalid = |error| Error::Package(PackageError::CoreProperties(error));
-        let Some(relationships) = self.relationships.get(&RelationshipSource::Package) else {
+        let Some(relationships) = self.relationships(&RelationshipSource::Package) else {
             return Ok(None);
         };
         let mut found = relationships.of_type(core_properties::RELATIONSHIP_TYPE);
@@ -254,22 +258,28 @@ fn is_piece(name: &str) -> bool {
         && (suffix == ".piece" || suffix == ".last.piece")
 }
 
-/// Refuses a part name that is derivable from another's (§6.2.2.3): for every part, none of the names made of its leading segments may be a part.
-fn check_derivable(parts: &[Part], index: &BTreeMap<String, usize>) -> Result<(), PackageError> {
-    for part in parts {
-        let key = part.name.key();
-        for (slash, _) in key.match_indices('/').skip(1) {
-            if let Some(&shorter) = key.get(..slash).and_then(|prefix| index.get(prefix))
-                && let Some(other) = parts.get(shorter)
-            {
-                return Err(PackageError::DerivablePartName {
-                    entry: part.entry,
-                    other: other.entry,
-                });
+/// Refuses a part name that is derivable from another's (§6.2.2.3). `sorted` gives the parts in the order of [`PartName::compare_as_paths`]. Of several such names, the error names the one that comes first in the ZIP archive, and the shortest name that it is derivable from.
+fn check_derivable<'p>(sorted: impl Iterator<Item = &'p Part>) -> Result<(), PackageError> {
+    // The last part whose name is derivable from no other: in this order, the parts whose names are derivable from it follow it directly, and every other part comes later.
+    let mut root: Option<&Part> = None;
+    let mut first: Option<(&Part, &Part)> = None;
+    for part in sorted {
+        match root {
+            Some(root) if part.name.is_derivable_from(&root.name) => {
+                if first.is_none_or(|(first, _)| part.entry < first.entry) {
+                    first = Some((part, root));
+                }
             }
+            _ => root = Some(part),
         }
     }
-    Ok(())
+    match first {
+        Some((part, other)) => Err(PackageError::DerivablePartName {
+            entry: part.entry,
+            other: other.entry,
+        }),
+        None => Ok(()),
+    }
 }
 
 /// Writes a package deterministically, keeping everything that was not changed as it was.
@@ -284,10 +294,9 @@ pub struct PackageWriter<'p, 'a> {
     source: Option<&'p Package<'a>>,
     /// The parts in the order they will be written; `None` where a part was removed.
     slots: Vec<Option<Slot>>,
-    /// The slot of each part, by its key.
-    index: BTreeMap<String, usize>,
+    /// The slot of each part.
+    index: BTreeMap<PartName, usize>,
     content_types: ContentTypes,
-    relationships: BTreeMap<RelationshipSource, Relationships>,
 }
 
 #[derive(Debug)]
@@ -302,9 +311,9 @@ enum Data {
     Original { entry: usize },
     /// New content.
     New(Vec<u8>),
-    /// A relationships part, written from the relationships of `source`; `entry` is the original's ZIP entry, if there was one.
+    /// A relationships part, written from `relationships`; `entry` is the original's ZIP entry, if there was one.
     Relationships {
-        source: RelationshipSource,
+        relationships: Relationships,
         entry: Option<usize>,
     },
 }
@@ -323,7 +332,6 @@ impl<'p, 'a> PackageWriter<'p, 'a> {
             slots: Vec::new(),
             index: BTreeMap::new(),
             content_types: ContentTypes::new(),
-            relationships: BTreeMap::new(),
         }
     }
 
@@ -334,14 +342,14 @@ impl<'p, 'a> PackageWriter<'p, 'a> {
         let mut slots = Vec::with_capacity(package.parts.len());
         let mut index = BTreeMap::new();
         for part in &package.parts {
-            let data = match part.name.relationships_source() {
-                Some(Ok(source)) => Data::Relationships {
-                    source,
+            let data = match part.relationships.as_deref() {
+                Some(relationships) => Data::Relationships {
+                    relationships: relationships.clone(),
                     entry: Some(part.entry),
                 },
-                _ => Data::Original { entry: part.entry },
+                None => Data::Original { entry: part.entry },
             };
-            index.insert(part.name.key().to_owned(), slots.len());
+            index.insert(part.name.clone(), slots.len());
             slots.push(Some(Slot {
                 name: part.name.clone(),
                 data,
@@ -352,13 +360,12 @@ impl<'p, 'a> PackageWriter<'p, 'a> {
             slots,
             index,
             content_types: package.content_types.clone(),
-            relationships: package.relationships.clone(),
         }
     }
 
     /// Whether the package being written has a part named `name`.
     pub fn contains(&self, name: &PartName) -> bool {
-        self.index.contains_key(name.key())
+        self.index.contains_key(name)
     }
 
     /// Adds a new part with the media type `content_type`, which is entered in the content types stream as §7.2.3.4 describes ([`ContentTypes::register`]).
@@ -385,11 +392,7 @@ impl<'p, 'a> PackageWriter<'p, 'a> {
             return Err(PackageError::InvalidContentType.into());
         }
         self.content_types.register(name, content_type)?;
-        self.index.insert(name.key().to_owned(), self.slots.len());
-        self.slots.push(Some(Slot {
-            name: name.clone(),
-            data: Data::New(data),
-        }));
+        self.push(name.clone(), Data::New(data));
         Ok(())
     }
 
@@ -418,9 +421,8 @@ impl<'p, 'a> PackageWriter<'p, 'a> {
         }
         self.free(name);
         self.content_types.remove_override(name);
-        let source = RelationshipSource::Part(name.clone());
-        if self.relationships.remove(&source).is_some() {
-            let relationships_part = source.relationships_part();
+        let relationships_part = name.relationships_part();
+        if self.contains(&relationships_part) {
             self.free(&relationships_part);
             self.content_types.remove_override(&relationships_part);
         }
@@ -429,14 +431,20 @@ impl<'p, 'a> PackageWriter<'p, 'a> {
 
     fn slot_mut(&mut self, name: &PartName) -> Result<&mut Slot, Error> {
         self.index
-            .get(name.key())
+            .get(name)
             .and_then(|&position| self.slots.get_mut(position))
             .and_then(Option::as_mut)
             .ok_or(Error::Package(PackageError::PartNotFound))
     }
 
+    /// Adds a part, whose name no part of the package being written has, after the others.
+    fn push(&mut self, name: PartName, data: Data) {
+        self.index.insert(name.clone(), self.slots.len());
+        self.slots.push(Some(Slot { name, data }));
+    }
+
     fn free(&mut self, name: &PartName) {
-        if let Some(position) = self.index.remove(name.key())
+        if let Some(position) = self.index.remove(name)
             && let Some(slot) = self.slots.get_mut(position)
         {
             *slot = None;
@@ -463,7 +471,11 @@ impl<'p, 'a> PackageWriter<'p, 'a> {
 
     /// The relationships of `source`, if it has any.
     pub fn relationships(&self, source: &RelationshipSource) -> Option<&Relationships> {
-        self.relationships.get(source)
+        let position = *self.index.get(&source.relationships_part())?;
+        match &self.slots.get(position)?.as_ref()?.data {
+            Data::Relationships { relationships, .. } => Some(relationships),
+            Data::Original { .. } | Data::New(_) => None,
+        }
     }
 
     /// The relationships of `source`, to change them. A source without a relationships part gets one, written after the other parts if it ends up with at least one relationship.
@@ -483,21 +495,22 @@ impl<'p, 'a> PackageWriter<'p, 'a> {
                 return Err(PackageError::PartNotFound.into());
             }
         }
-        if !self.relationships.contains_key(source) {
-            let name = source.relationships_part();
+        let name = source.relationships_part();
+        if !self.contains(&name) {
             if self.is_derivable(&name) {
                 return Err(PackageError::DerivableName.into());
             }
-            self.index.insert(name.key().to_owned(), self.slots.len());
-            self.slots.push(Some(Slot {
-                name,
-                data: Data::Relationships {
-                    source: source.clone(),
-                    entry: None,
-                },
-            }));
+            let data = Data::Relationships {
+                relationships: Relationships::new(),
+                entry: None,
+            };
+            self.push(name.clone(), data);
         }
-        Ok(self.relationships.entry(source.clone()).or_default())
+        match &mut self.slot_mut(&name)?.data {
+            Data::Relationships { relationships, .. } => Ok(relationships),
+            // Not reached: `add_part` refuses such names, and `open` reads every part that has one as relationships.
+            Data::Original { .. } | Data::New(_) => Err(PackageError::RelationshipsPartName.into()),
+        }
     }
 
     /// Writes the package and returns its bytes.
@@ -508,14 +521,11 @@ impl<'p, 'a> PackageWriter<'p, 'a> {
     pub fn finish(mut self) -> Result<Vec<u8>, Error> {
         // Relationships parts need a media type too; Word expects the default for the `rels` extension.
         let rels_written = self.slots.iter().flatten().any(|slot| match &slot.data {
-            Data::Relationships { source, entry } => {
-                entry.is_some()
-                    || self
-                        .relationships
-                        .get(source)
-                        .is_some_and(|relationships| !relationships.is_empty())
-            }
-            _ => false,
+            Data::Relationships {
+                relationships,
+                entry,
+            } => entry.is_some() || !relationships.is_empty(),
+            Data::Original { .. } | Data::New(_) => false,
         });
         let rels_name = RelationshipSource::Package.relationships_part();
         if rels_written && self.content_types.content_type(&rels_name).is_none() {
@@ -541,21 +551,17 @@ impl<'p, 'a> PackageWriter<'p, 'a> {
                     zip.add_raw(&name, &source.zip.raw_entry(*entry)?)?;
                 }
                 Data::New(data) => zip.add(&name, data)?,
-                Data::Relationships { source, entry } => {
-                    let relationships = self.relationships.get(source);
-                    let modified = relationships.is_none_or(Relationships::is_modified);
-                    match (self.source, entry) {
-                        (Some(package), Some(entry)) if !modified => {
-                            zip.add_raw(&name, &package.zip.raw_entry(*entry)?)?;
-                        }
-                        // A relationships part that the writer created and that has no relationships is left out.
-                        (_, None) if relationships.is_none_or(Relationships::is_empty) => {}
-                        _ => {
-                            let xml = relationships.map(Relationships::to_xml).unwrap_or_default();
-                            zip.add(&name, &xml)?;
-                        }
+                Data::Relationships {
+                    relationships,
+                    entry,
+                } => match (self.source, entry) {
+                    (Some(source), Some(entry)) if !relationships.is_modified() => {
+                        zip.add_raw(&name, &source.zip.raw_entry(*entry)?)?;
                     }
-                }
+                    // A relationships part that the writer created and that has no relationships is left out.
+                    (_, None) if relationships.is_empty() => {}
+                    _ => zip.add(&name, &relationships.to_xml())?,
+                },
             }
         }
         zip.finish()

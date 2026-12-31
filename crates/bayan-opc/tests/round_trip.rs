@@ -7,6 +7,7 @@
 #![cfg(test)]
 
 use bayan_opc::content_types::ZIP_NAME;
+use bayan_opc::zip::ZipWriter;
 use bayan_opc::{
     ContentTypes, CoreProperties, Limits, Package, PackageWriter, PartName, Relationship,
     RelationshipSource, Relationships, Target, TargetMode,
@@ -345,6 +346,62 @@ fn removes_a_part_with_its_relationships_and_override() {
     assert!(reopened.relationships(&source).is_none());
     assert!(!reopened.contains(&properties));
     assert!(!has_override(&reopened, &properties));
+}
+
+#[test]
+fn keeps_the_relationships_of_a_part_that_does_not_exist() {
+    // A relationships part whose source part is missing is read like every other one, so that a package that one of them makes invalid is refused when it is opened, and its relationships are found by the name of the missing part, in any case.
+    let mut zip = ZipWriter::new();
+    zip.add(ZIP_NAME, &ContentTypes::new().to_xml()).unwrap();
+    let mut relationships = Relationships::new();
+    let external =
+        |id: &str| Relationship::new(id, "urn:test", "https://example.com/", TargetMode::External);
+    relationships.add(external("rId1")).unwrap();
+    let relationships_part = "Word/_RELS/Missing.xml.RELS";
+    zip.add(relationships_part, &relationships.to_xml())
+        .unwrap();
+    let bytes = zip.finish().unwrap();
+    let package = open(&bytes);
+    let missing = PartName::new("/word/missing.xml").unwrap();
+    let source = RelationshipSource::Part(missing.clone());
+    let identifiers = |relationships: Option<&Relationships>| -> Vec<String> {
+        let relationships = relationships.unwrap().iter();
+        relationships.map(|found| found.id().to_owned()).collect()
+    };
+    assert!(!package.contains(&missing));
+    assert_eq!(identifiers(package.relationships(&source)), ["rId1"]);
+    assert!(
+        package
+            .relationships(&RelationshipSource::Package)
+            .is_none()
+    );
+
+    // A writer copies them, and refuses to change them while their part is missing.
+    let mut writer = PackageWriter::from_package(&package);
+    assert_eq!(identifiers(writer.relationships(&source)), ["rId1"]);
+    assert!(matches!(
+        writer.relationships_mut(&source),
+        Err(bayan_opc::Error::Package(
+            bayan_opc::PackageError::PartNotFound
+        ))
+    ));
+    // Once the part is added, they are its relationships.
+    writer
+        .add_part(&missing, "application/xml", b"<a/>".to_vec())
+        .unwrap();
+    let relationships = writer.relationships_mut(&source).unwrap();
+    relationships.add(external("rId2")).unwrap();
+    assert_eq!(identifiers(writer.relationships(&source)), ["rId1", "rId2"]);
+    let written = writer.finish().unwrap();
+    let reopened = open(&written);
+    assert_eq!(
+        names(&reopened),
+        [&format!("/{relationships_part}"), "/word/missing.xml"]
+    );
+    assert_eq!(
+        identifiers(reopened.relationships(&source)),
+        ["rId1", "rId2"]
+    );
 }
 
 #[test]

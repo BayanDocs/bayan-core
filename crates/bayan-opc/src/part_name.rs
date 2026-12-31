@@ -4,6 +4,7 @@ use core::cmp::Ordering;
 use core::fmt;
 use core::hash::{Hash, Hasher};
 
+use crate::ignore_case::first_difference;
 use crate::percent;
 use crate::{PartNameError, TargetError};
 
@@ -121,6 +122,14 @@ impl PartName {
         self.key.len() > other.key.len()
             && self.key.starts_with(&other.key)
             && self.key.as_bytes().get(other.key.len()) == Some(&b'/')
+    }
+
+    /// Compares the names segment by segment, as the paths of a folder tree are sorted, so that everything derivable from a name follows it directly (`/a`, `/a/b`, `/a/b/c`, `/a-b`). The names' own order, which compares them as text, puts `/a-b` between `/a` and `/a/b`.
+    pub(crate) fn compare_as_paths(&self, other: &PartName) -> Ordering {
+        let (left, right) = first_difference(&self.name, &other.name);
+        // Where the names part, one that ends there comes first (`None`), then one whose segment ends there, because that segment is the beginning of the other's; otherwise the bytes decide.
+        let rank = |byte: Option<u8>| byte.map(|byte| (byte != b'/', byte));
+        rank(left).cmp(&rank(right))
     }
 
     /// The key that decides equivalence: the name with ASCII letters in lower case.
@@ -339,7 +348,12 @@ fn is_ascii_unreserved(character: char) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use core::hash::Hasher;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::hash::DefaultHasher;
+
     use super::*;
+    use crate::ignore_case::every_sequence;
 
     fn name(text: &str) -> PartName {
         PartName::new(text).unwrap()
@@ -404,6 +418,66 @@ mod tests {
         assert_eq!(name("/a%2a"), name("/a%2A"));
         assert_ne!(name("/é"), name("/É"));
         assert_eq!(name("/Word/Document.XML").as_str(), "/Word/Document.XML");
+    }
+
+    /// Every name of up to three of these pieces, valid or not: a slash, letters in both cases, a character before the slash and one between the upper-case and the lower-case letters in the order of their codes, and a character beyond ASCII.
+    fn short_names() -> Vec<PartName> {
+        every_sequence(&["/", "a", "B", "b", "-", "_", "é"], 3)
+            .into_iter()
+            .map(PartName::trusted)
+            .collect()
+    }
+
+    #[test]
+    fn compares_names_as_their_lower_case_copies() {
+        let names = short_names();
+        let copies: Vec<String> = names
+            .iter()
+            .map(|name| name.as_str().to_ascii_lowercase())
+            .collect();
+        for (left, left_copy) in names.iter().zip(&copies) {
+            for (right, right_copy) in names.iter().zip(&copies) {
+                assert_eq!(left == right, left_copy == right_copy, "{left:?} {right:?}");
+                let expected = left_copy.cmp(right_copy);
+                assert_eq!(left.cmp(right), expected, "{left:?} {right:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn hashes_equal_names_alike() {
+        let hash = |name: &PartName| {
+            let mut hasher = DefaultHasher::new();
+            name.hash(&mut hasher);
+            hasher.finish()
+        };
+        let names = short_names();
+        let mut hashes: BTreeMap<String, u64> = BTreeMap::new();
+        for name in &names {
+            let copy = name.as_str().to_ascii_lowercase();
+            assert_eq!(*hashes.entry(copy).or_insert(hash(name)), hash(name));
+        }
+        // Names that are not equal have hashes of their own.
+        let distinct: BTreeSet<u64> = hashes.values().copied().collect();
+        assert_eq!(distinct.len(), hashes.len());
+    }
+
+    #[test]
+    fn compares_names_as_paths_segment_by_segment() {
+        let names = short_names();
+        let copies: Vec<String> = names
+            .iter()
+            .map(|name| name.as_str().to_ascii_lowercase())
+            .collect();
+        for (left, left_copy) in names.iter().zip(&copies) {
+            for (right, right_copy) in names.iter().zip(&copies) {
+                assert_eq!(
+                    left.compare_as_paths(right),
+                    left_copy.split('/').cmp(right_copy.split('/')),
+                    "{left:?} {right:?}"
+                );
+            }
+        }
     }
 
     #[test]

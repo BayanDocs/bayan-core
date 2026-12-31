@@ -6,7 +6,8 @@
 
 use bayan_opc::zip::ZipArchive;
 use bayan_opc::{
-    Error, LimitError, Limits, Package, PackageError, RelationshipsError, XmlErrorKind, ZipError,
+    Error, LimitError, Limits, Package, PackageError, PartName, RelationshipsError, XmlErrorKind,
+    ZipError,
 };
 
 use craft::{Archive, Descriptor, Item, Symbol};
@@ -1323,6 +1324,66 @@ fn refuses_packages_that_break_the_packaging_rules() {
         package_error(&Archive::new(items).build()),
         Error::Package(PackageError::DerivablePartName { entry: 2, other: 1 })
     );
+}
+
+#[test]
+fn names_the_first_derivable_part_and_the_shortest_name_it_is_derivable_from() {
+    // Every package of up to five of these parts, in every order: which entry the error names must not depend on how the reader looks for such names. `a-b` stands between `a` and what is derivable from it when names are compared byte by byte, because `-` comes before `/`.
+    const NAMES: [&str; 7] = ["a", "A/b", "a/B/c", "a-b", "a/c.xml", "ab", "b"];
+    let mut selections = vec![Vec::new()];
+    let mut shorter = 0;
+    for _ in 0..5 {
+        let longer = selections.len();
+        for index in shorter..longer {
+            for name in NAMES {
+                if !selections[index].contains(&name) {
+                    let mut selection = selections[index].clone();
+                    selection.push(name);
+                    selections.push(selection);
+                }
+            }
+        }
+        shorter = longer;
+    }
+    assert_eq!(selections.len(), 1 + 7 + 42 + 210 + 840 + 2_520);
+    for selection in selections {
+        let mut items = vec![package_items().remove(0)];
+        items.extend(selection.iter().map(|name| Item::stored(name, b"x")));
+        let bytes = Archive::new(items).build();
+        // By the definition (ECMA-376 Part 2 §6.2.2.3): a name is derivable from another when it continues it with a slash and more, in any case. The content types stream is entry 0.
+        let begins = |name: &str, other: &str| {
+            let (name, other) = (name.to_ascii_lowercase(), other.to_ascii_lowercase());
+            name.starts_with(&format!("{other}/"))
+        };
+        let expected = selection.iter().enumerate().find_map(|(entry, name)| {
+            let others = selection.iter().enumerate();
+            let (other, _) = others
+                .filter(|(_, other)| begins(name, other))
+                .min_by_key(|(_, other)| other.len())?;
+            Some(PackageError::DerivablePartName {
+                entry: entry + 1,
+                other: other + 1,
+            })
+        });
+        match (Package::open(&bytes, &Limits::default()), expected) {
+            (Err(Error::Package(error)), Some(expected)) => {
+                assert_eq!(error, expected, "{selection:?}");
+            }
+            (Ok(package), None) => {
+                // Every part is found by its name, in any case, and no other name is.
+                for name in NAMES {
+                    let entry = selection.iter().position(|selected| *selected == name);
+                    for spelling in [name.to_ascii_uppercase(), name.to_ascii_lowercase()] {
+                        let name = PartName::new(&format!("/{spelling}")).unwrap();
+                        let found = package.entry_of(&name);
+                        assert_eq!(found, entry.map(|entry| entry + 1), "{selection:?} {name}");
+                        assert_eq!(package.contains(&name), entry.is_some());
+                    }
+                }
+            }
+            (other, expected) => panic!("{selection:?}: {other:?} instead of {expected:?}"),
+        }
+    }
 }
 
 #[test]
