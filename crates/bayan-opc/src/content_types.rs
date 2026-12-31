@@ -88,7 +88,7 @@ impl Kind {
     fn key(&self) -> Key {
         match self {
             Kind::Default { extension } => Key::Default(extension_key(extension)),
-            Kind::Override { part_name } => Key::Override(part_name.key().to_owned()),
+            Kind::Override { part_name } => Key::Override(part_name.key()),
         }
     }
 
@@ -221,7 +221,7 @@ impl ContentTypes {
 
     /// The media type of `part`: its override if there is one, otherwise the default for its extension (§7.2.3.5). Part names and extensions are compared without regard to the case of ASCII letters.
     pub fn content_type(&self, part: &PartName) -> Option<&str> {
-        if let Some(entry) = self.overrides.get(part.key()) {
+        if let Some(entry) = self.overrides.get(&part.key()) {
             return Some(entry.content_type.as_str());
         }
         let key = extension_key(part.extension()?);
@@ -295,7 +295,7 @@ impl ContentTypes {
 
     /// Removes the override for `part`. Returns whether there was one.
     pub fn remove_override(&mut self, part: &PartName) -> bool {
-        self.remove(&Key::Override(part.key().to_owned()))
+        self.remove(&Key::Override(part.key()))
     }
 
     /// Makes sure that `part` has the media type `content_type`, the way §7.2.3.4 describes it: a part without an extension gets an override; a part whose extension has a default with another media type gets an override; an extension without a default gets one. Media types are compared without regard to case. An existing override for the part is updated.
@@ -309,7 +309,7 @@ impl ContentTypes {
                 ContentTypesError::InvalidContentType,
             )));
         }
-        let has_override = self.overrides.contains_key(part.key());
+        let has_override = self.overrides.contains_key(&part.key());
         let extension = part.extension().filter(|extension| is_extension(extension));
         let Some(extension) = extension else {
             return self.set_override(part, content_type);

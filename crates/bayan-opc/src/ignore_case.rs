@@ -1,7 +1,58 @@
 //! Comparing names without regard to the case of ASCII letters, as packages compare them (ECMA-376 Part 2 §6.2.2.3), on the names themselves. Nothing here makes a lower-case copy of a name: a package may hold ten thousand names of a kilobyte each, and a copy of each that only serves to compare it would cost as much memory as the names.
 
+use core::cmp::Ordering;
+use core::hash::{Hash, Hasher};
+use std::sync::Arc;
+
 /// How many bytes of two names are compared at once while they are the same.
 const PIECE: usize = 16;
+
+/// A name that its clones share, so that a package holds it once however many places need it. Two names are equal when they differ at most in the case of ASCII letters; each keeps the spelling it was made with.
+#[derive(Clone)]
+pub(crate) struct SharedName(Arc<str>);
+
+impl SharedName {
+    pub(crate) fn new(name: &str) -> SharedName {
+        SharedName(Arc::from(name))
+    }
+
+    /// The name as written.
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl PartialEq for SharedName {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.eq_ignore_ascii_case(&other.0)
+    }
+}
+
+impl Eq for SharedName {}
+
+impl PartialOrd for SharedName {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// The order of the names in lower case.
+impl Ord for SharedName {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let (left, right) = first_difference(&self.0, &other.0);
+        left.cmp(&right)
+    }
+}
+
+impl Hash for SharedName {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        for byte in self.0.bytes() {
+            state.write_u8(byte.to_ascii_lowercase());
+        }
+        // A byte that no text holds marks the end, as in the hash of a `str`.
+        state.write_u8(0xFF);
+    }
+}
 
 /// The length of the beginning that `left` and `right` share but for the case of ASCII letters.
 pub(crate) fn common_beginning(left: &[u8], right: &[u8]) -> usize {

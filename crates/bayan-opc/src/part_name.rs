@@ -2,9 +2,8 @@
 
 use core::cmp::Ordering;
 use core::fmt;
-use core::hash::{Hash, Hasher};
 
-use crate::ignore_case::first_difference;
+use crate::ignore_case::{SharedName, first_difference};
 use crate::percent;
 use crate::{PartNameError, TargetError};
 
@@ -14,11 +13,9 @@ const PACKAGE_RELATIONSHIPS: &str = "/_rels/.rels";
 /// The name of a part, such as `/word/document.xml`: a slash followed by non-empty segments separated by slashes (ECMA-376 Part 2 §6.2.2).
 ///
 /// A part name is checked when it is made, so every `PartName` is valid. Two part names are equal when they are equivalent, that is when they differ at most in the case of ASCII letters (`/Word/Document.xml` equals `/word/document.xml`), but a part name keeps the spelling it was made with, which is the spelling written back. Non-ASCII characters are written as themselves (the 2021 edition of the standard allows them); in a ZIP archive they are percent-encoded ([`PartName::zip_name`]).
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PartName {
-    name: String,
-    /// The name with ASCII letters in lower case, which decides equivalence.
-    key: String,
+    name: SharedName,
 }
 
 impl PartName {
@@ -29,13 +26,14 @@ impl PartName {
     /// A [`PartNameError`] if `name` breaks the part name grammar: it must start with `/`, have no empty segment and no segment that ends with a dot, use only the characters of IRI path segments (RFC 3987), and percent-encode no character that it could write as itself, nor a slash or backslash.
     pub fn new(name: &str) -> Result<PartName, PartNameError> {
         validate(name)?;
-        Ok(PartName::trusted(name.to_owned()))
+        Ok(PartName::trusted(name))
     }
 
-    /// A part name from a string that is known to be valid.
-    fn trusted(name: String) -> PartName {
-        let key = name.to_ascii_lowercase();
-        PartName { name, key }
+    /// A part name from a text that is known to be valid.
+    fn trusted(name: &str) -> PartName {
+        PartName {
+            name: SharedName::new(name),
+        }
     }
 
     /// The part name of a ZIP entry name: the characters that part names hold as themselves percent-decoded (`é` for `%C3%A9`, but `%C2%80` stays as it is) and a slash added in front (§7.3.5).
@@ -52,12 +50,12 @@ impl PartName {
 
     /// The part name as written.
     pub fn as_str(&self) -> &str {
-        &self.name
+        self.name.as_str()
     }
 
     /// The name of the ZIP entry that holds the part: without the leading slash, and with non-ASCII characters percent-encoded, because ZIP entry names in a package are ASCII (§7.3.3, §7.3.4).
     pub fn zip_name(&self) -> String {
-        let without_slash = self.name.get(1..).unwrap_or_default();
+        let without_slash = self.as_str().get(1..).unwrap_or_default();
         percent::encode_non_ascii(without_slash).into_owned()
     }
 
@@ -69,15 +67,22 @@ impl PartName {
 
     /// The last segment.
     fn last_segment(&self) -> &str {
-        self.name.rsplit('/').next().unwrap_or_default()
+        self.as_str().rsplit('/').next().unwrap_or_default()
     }
 
     /// Whether this is the name of a relationships part: its second-to-last segment is `_rels` and its last ends with `.rels`, compared without regard to the case of ASCII letters (§6.2.2.2).
     pub fn is_relationships_part(&self) -> bool {
-        let mut segments = self.key.rsplit('/');
+        let mut segments = self.as_str().rsplit('/');
         let last = segments.next().unwrap_or_default();
         let parent = segments.next().unwrap_or_default();
-        parent == "_rels" && last.ends_with(".rels") && segments.next().is_some()
+        let ending = last
+            .len()
+            .checked_sub(".rels".len())
+            .and_then(|start| last.get(start..))
+            .unwrap_or_default();
+        parent.eq_ignore_ascii_case("_rels")
+            && ending.eq_ignore_ascii_case(".rels")
+            && segments.next().is_some()
     }
 
     /// The source of the relationships that this relationships part holds: the package for `/_rels/.rels`, otherwise the part whose name this one is made from (`/word/_rels/document.xml.rels` holds the relationships of `/word/document.xml`). `None` if this is not a relationships part.
@@ -89,14 +94,15 @@ impl PartName {
         if !self.is_relationships_part() {
             return None;
         }
-        if self.key == PACKAGE_RELATIONSHIPS {
+        let written = self.as_str();
+        if written.eq_ignore_ascii_case(PACKAGE_RELATIONSHIPS) {
             return Some(Ok(RelationshipSource::Package));
         }
         // Remove the `_rels` segment and the `.rels` ending, keeping the spelling of the rest.
-        let last_slash = self.name.rfind('/')?;
-        let parent_slash = self.name.get(..last_slash)?.rfind('/')?;
-        let folder = self.name.get(..=parent_slash)?;
-        let last = self.name.get(last_slash + 1..)?;
+        let last_slash = written.rfind('/')?;
+        let parent_slash = written.get(..last_slash)?.rfind('/')?;
+        let folder = written.get(..=parent_slash)?;
+        let last = written.get(last_slash + 1..)?;
         let source = last.get(..last.len().checked_sub(".rels".len())?)?;
         let mut name = String::with_capacity(folder.len() + source.len());
         name.push_str(folder);
@@ -106,73 +112,51 @@ impl PartName {
 
     /// The name of the relationships part that holds this part's relationships: `_rels` inserted before the last segment and `.rels` added to it (§6.5.2.3).
     pub fn relationships_part(&self) -> PartName {
-        let last_slash = self.name.rfind('/').unwrap_or_default();
-        let (folder, last) = self.name.split_at(last_slash + 1);
-        let mut name = String::with_capacity(self.name.len() + "_rels/.rels".len());
+        let written = self.as_str();
+        let last_slash = written.rfind('/').unwrap_or_default();
+        let (folder, last) = written.split_at(last_slash + 1);
+        let mut name = String::with_capacity(written.len() + "_rels/.rels".len());
         name.push_str(folder);
         name.push_str("_rels/");
         name.push_str(last);
         name.push_str(".rels");
         // Valid: `_rels` and a valid last segment followed by `.rels` are valid segments.
-        PartName::trusted(name)
+        PartName::trusted(&name)
     }
 
     /// Whether this name is derivable from `other`: equivalent to `other` followed by a slash and more (`/a/b` is derivable from `/a`, §6.2.2.3).
     pub fn is_derivable_from(&self, other: &PartName) -> bool {
-        self.key.len() > other.key.len()
-            && self.key.starts_with(&other.key)
-            && self.key.as_bytes().get(other.key.len()) == Some(&b'/')
+        let other = other.as_str();
+        self.as_str()
+            .split_at_checked(other.len())
+            .is_some_and(|(beginning, rest)| {
+                rest.starts_with('/') && beginning.eq_ignore_ascii_case(other)
+            })
     }
 
     /// Compares the names segment by segment, as the paths of a folder tree are sorted, so that everything derivable from a name follows it directly (`/a`, `/a/b`, `/a/b/c`, `/a-b`). The names' own order, which compares them as text, puts `/a-b` between `/a` and `/a/b`.
     pub(crate) fn compare_as_paths(&self, other: &PartName) -> Ordering {
-        let (left, right) = first_difference(&self.name, &other.name);
+        let (left, right) = first_difference(self.as_str(), other.as_str());
         // Where the names part, one that ends there comes first (`None`), then one whose segment ends there, because that segment is the beginning of the other's; otherwise the bytes decide.
         let rank = |byte: Option<u8>| byte.map(|byte| (byte != b'/', byte));
         rank(left).cmp(&rank(right))
     }
 
     /// The key that decides equivalence: the name with ASCII letters in lower case.
-    pub(crate) fn key(&self) -> &str {
-        &self.key
-    }
-}
-
-impl PartialEq for PartName {
-    fn eq(&self, other: &Self) -> bool {
-        self.key == other.key
-    }
-}
-
-impl Eq for PartName {}
-
-impl PartialOrd for PartName {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for PartName {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.key.cmp(&other.key)
-    }
-}
-
-impl Hash for PartName {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.key.hash(state);
+    pub(crate) fn key(&self) -> String {
+        self.as_str().to_ascii_lowercase()
     }
 }
 
 impl fmt::Debug for PartName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("PartName").field(&self.name).finish()
+        f.debug_tuple("PartName").field(&self.as_str()).finish()
     }
 }
 
 impl fmt::Display for PartName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.name)
+        f.write_str(self.as_str())
     }
 }
 
@@ -189,7 +173,7 @@ impl RelationshipSource {
     /// The name of the relationships part that holds this source's relationships.
     pub fn relationships_part(&self) -> PartName {
         match self {
-            RelationshipSource::Package => PartName::trusted(PACKAGE_RELATIONSHIPS.to_owned()),
+            RelationshipSource::Package => PartName::trusted(PACKAGE_RELATIONSHIPS),
             RelationshipSource::Part(part) => part.relationships_part(),
         }
     }
@@ -348,7 +332,7 @@ fn is_ascii_unreserved(character: char) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use core::hash::Hasher;
+    use core::hash::{Hash, Hasher};
     use std::collections::{BTreeMap, BTreeSet};
     use std::hash::DefaultHasher;
 
@@ -423,8 +407,8 @@ mod tests {
     /// Every name of up to three of these pieces, valid or not: a slash, letters in both cases, a character before the slash and one between the upper-case and the lower-case letters in the order of their codes, and a character beyond ASCII.
     fn short_names() -> Vec<PartName> {
         every_sequence(&["/", "a", "B", "b", "-", "_", "é"], 3)
-            .into_iter()
-            .map(PartName::trusted)
+            .iter()
+            .map(|name| PartName::trusted(name))
             .collect()
     }
 
@@ -478,6 +462,13 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn shares_its_string_with_its_clones() {
+        // An opened package holds a part's name in several places, such as a part and its override in the content types stream.
+        let name = name("/word/document.xml");
+        assert!(core::ptr::eq(name.as_str(), name.clone().as_str()));
     }
 
     #[test]
@@ -560,6 +551,51 @@ mod tests {
         assert!(!name("/ab").is_derivable_from(&name("/a")));
         assert!(!name("/a").is_derivable_from(&name("/a")));
         assert!(!name("/a").is_derivable_from(&name("/a/b")));
+    }
+
+    #[test]
+    fn finds_relationships_parts_and_derivable_names_in_any_case() {
+        // By their definitions, on lower-case copies (§6.2.2.2 and §6.2.2.3).
+        let pieces = ["/", "a", "É", "_rels", "/_RELS/", ".rels", ".Rels"];
+        let names: Vec<PartName> = every_sequence(&pieces, 5)
+            .iter()
+            .map(|name| PartName::trusted(name))
+            .collect();
+        let mut found = 0;
+        for name in &names {
+            let copy = name.as_str().to_ascii_lowercase();
+            let segments: Vec<&str> = copy.split('/').collect();
+            let is_relationships_part =
+                matches!(segments[..], [_, .., "_rels", last] if last.ends_with(".rels"));
+            assert_eq!(
+                name.is_relationships_part(),
+                is_relationships_part,
+                "{name}"
+            );
+            let source = name.relationships_source();
+            assert_eq!(source.is_some(), is_relationships_part, "{name}");
+            found += usize::from(is_relationships_part);
+            let is_package = source == Some(Ok(RelationshipSource::Package));
+            assert_eq!(is_package, copy == "/_rels/.rels", "{name}");
+            if let Some(Ok(RelationshipSource::Part(part))) = source {
+                // The source keeps the spelling, and its relationships part is this one.
+                assert!(
+                    name.as_str()
+                        .starts_with(part.as_str().rsplit_once('/').unwrap().0)
+                );
+                assert_eq!(part.relationships_part(), *name);
+            }
+        }
+        assert_eq!(found, 2072);
+        let names = short_names();
+        for name in &names {
+            let copy = name.as_str().to_ascii_lowercase();
+            for other in &names {
+                let begins = format!("{}/", other.as_str().to_ascii_lowercase());
+                let expected = copy.starts_with(&begins);
+                assert_eq!(name.is_derivable_from(other), expected, "{name} {other}");
+            }
+        }
     }
 
     #[test]
