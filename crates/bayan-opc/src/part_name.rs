@@ -531,6 +531,17 @@ mod tests {
             RelationshipSource::Package.relationships_part(),
             name("/_rels/.rels")
         );
+        // Names that differ only in the case of their letters are equal, so the spelling is compared as text.
+        for (part, relationships) in [
+            ("/word/document.xml", "/word/_rels/document.xml.rels"),
+            ("/Word/Doc.XML", "/Word/_rels/Doc.XML.rels"),
+        ] {
+            assert_eq!(name(part).relationships_part().as_str(), relationships);
+        }
+        assert_eq!(
+            RelationshipSource::Package.relationships_part().as_str(),
+            "/_rels/.rels"
+        );
         assert_eq!(
             name("/word/_rels/document.xml.rels").relationships_source(),
             Some(Ok(RelationshipSource::Part(document)))
