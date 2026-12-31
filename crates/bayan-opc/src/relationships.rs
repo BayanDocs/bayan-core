@@ -1,13 +1,14 @@
 //! Relationships parts, which connect the package and its parts to other parts and to external resources (ECMA-376 Part 2 §6.5).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map};
 use std::ops::Range;
+use std::sync::Arc;
 
 use bayan_xml::{Event, StartTag};
 
 use crate::content_types::DECLARATION;
 // The XML of the metadata parts, read with bayan-xml (`crate::metadata_xml`).
-use crate::metadata_xml::{self as xml, Encoding, XML_NAMESPACE};
+use crate::metadata_xml::{self as xml, Encoding, Written, XML_NAMESPACE};
 use crate::part_name::{PartName, RelationshipSource};
 use crate::{Error, Limits, PackageError, RelationshipsError, TargetError};
 
@@ -29,9 +30,10 @@ pub enum TargetMode {
 /// One relationship: an identifier, a relationship type and a target.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Relationship {
-    id: String,
-    relationship_type: String,
-    target: String,
+    /// Shared with the [`Relationships`] that it is in.
+    id: Arc<str>,
+    relationship_type: Box<str>,
+    target: Box<str>,
     target_mode: TargetMode,
 }
 
@@ -53,9 +55,9 @@ impl Relationship {
         target_mode: TargetMode,
     ) -> Self {
         Relationship {
-            id: id.into(),
-            relationship_type: relationship_type.into(),
-            target: target.into(),
+            id: id.into().into(),
+            relationship_type: relationship_type.into().into(),
+            target: target.into().into(),
             target_mode,
         }
     }
@@ -88,7 +90,7 @@ impl Relationship {
     pub fn resolve(&self, source: &RelationshipSource) -> Result<Target, TargetError> {
         match self.target_mode {
             TargetMode::Internal => source.resolve(&self.target).map(Target::Part),
-            TargetMode::External => Ok(Target::External(self.target.clone())),
+            TargetMode::External => Ok(Target::External(String::from(self.target()))),
         }
     }
 }
@@ -104,7 +106,7 @@ pub struct Relationships {
     /// The relationships, the elements from other namespaces, and the text between them, in document order.
     items: Vec<Item>,
     /// The relationships, by identifier.
-    relationships: BTreeMap<String, Entry>,
+    relationships: BTreeMap<Arc<str>, Entry>,
     /// The highest number among the identifiers `rId` followed by decimal digits, 0 if there is none, so that [`Relationships::next_id`] takes constant time.
     highest: u64,
     /// A number below which every identifier `rId1`, `rId2`, … is taken, so that [`Relationships::next_id`] finds the first free one quickly when the highest number is `u64::MAX`.
@@ -129,16 +131,13 @@ enum Item {
     /// An element from another namespace, kept as written and not interpreted.
     Extension(Range<usize>),
     /// The relationship with this identifier, kept in the map.
-    Relationship(String),
+    Relationship(Arc<str>),
 }
 
 #[derive(Clone, Debug)]
 struct Entry {
     relationship: Relationship,
-    /// The element in the original text.
-    raw: Option<Range<usize>>,
-    /// White space written before a new relationship, copied from its neighbours.
-    indent: String,
+    written: Written,
 }
 
 impl Default for Relationships {
@@ -266,7 +265,7 @@ impl Relationships {
         relationship_type: &'a str,
     ) -> impl Iterator<Item = &'a Relationship> {
         self.iter()
-            .filter(move |relationship| relationship.relationship_type == relationship_type)
+            .filter(move |relationship| relationship.relationship_type() == relationship_type)
     }
 
     /// An identifier that no relationship has yet: `rId` followed by one more than the highest number among identifiers of that form (`rId1` if there is none), so that the same relationships always get the same next identifier. When the highest number is `u64::MAX`, which has no next one, it is the first free number counting up from 1. It takes constant time, so adding relationships one after another, each with the next identifier, takes time in proportion to their number.
@@ -275,7 +274,7 @@ impl Relationships {
             Some(next) => next,
             None => {
                 let mut number = self.free_from;
-                while self.relationships.contains_key(&format!("rId{number}")) {
+                while self.is_taken(number) {
                     number = number.saturating_add(1);
                 }
                 number
@@ -317,8 +316,7 @@ impl Relationships {
             relationship.id.clone(),
             Entry {
                 relationship,
-                raw: None,
-                indent,
+                written: Written::New { indent },
             },
         );
         self.skip_taken_numbers();
@@ -331,7 +329,7 @@ impl Relationships {
         let index = self
             .items
             .iter()
-            .position(|item| matches!(item, Item::Relationship(other) if other == id))?;
+            .position(|item| matches!(item, Item::Relationship(other) if **other == *id))?;
         let entry = self.relationships.remove(id)?;
         self.items.remove(index);
         let number = id_number(id);
@@ -369,17 +367,19 @@ impl Relationships {
         self.modified
     }
 
-    /// The white space before the first original relationship, if the original is indented.
+    /// Whether a relationship has the identifier `rId` followed by `number`.
+    fn is_taken(&self, number: u64) -> bool {
+        self.get(&format!("rId{number}")).is_some()
+    }
+
     /// Moves `free_from` past the identifiers `rId1`, `rId2`, … that are taken.
     fn skip_taken_numbers(&mut self) {
-        while self
-            .relationships
-            .contains_key(&format!("rId{}", self.free_from))
-        {
+        while self.is_taken(self.free_from) {
             self.free_from = self.free_from.saturating_add(1);
         }
     }
 
+    /// The white space before the first original relationship, if the original is indented.
     fn indent_before_relationships(&self) -> String {
         let Some(original) = &self.original else {
             return String::new();
@@ -392,7 +392,7 @@ impl Relationships {
                     if self
                         .relationships
                         .get(id)
-                        .is_some_and(|entry| entry.raw.is_some()) =>
+                        .is_some_and(|entry| matches!(entry.written, Written::Original(_))) =>
                 {
                     return previous
                         .and_then(|span| original.text.get(span.clone()))
@@ -463,13 +463,15 @@ impl Relationships {
                     None => continue,
                 },
             };
-            if let (Some(span), true) = (&entry.raw, source.is_some()) {
-                text.push_str(original(span));
-                continue;
+            match &entry.written {
+                Written::Original(span) => {
+                    text.push_str(original(span));
+                    continue;
+                }
+                Written::New { indent } => text.push_str(indent),
             }
             // As Word writes it: Id, Type, Target, then TargetMode for external targets only.
             let relationship = &entry.relationship;
-            text.push_str(&entry.indent);
             text.push('<');
             if !prefix.is_empty() {
                 text.push_str(prefix);
@@ -489,7 +491,6 @@ impl Relationships {
     }
 }
 
-/// Reads one `Relationship` element. Attributes it does not know, and its text content, stay in the original text.
 /// The number of an identifier `rId` followed by decimal digits (leading zeros included), if it has that form and the number fits in a `u64`.
 fn id_number(id: &str) -> Option<u64> {
     let digits = id.strip_prefix("rId")?;
@@ -502,7 +503,7 @@ fn id_number(id: &str) -> Option<u64> {
 /// What reading a relationships part has found so far. Its rules are checked in their order of precedence at the end ([`Relationships::parse_entry`]), so reading notes the first break of each, and stops keeping relationships after one.
 struct Reading {
     items: Vec<Item>,
-    relationships: BTreeMap<String, Entry>,
+    relationships: BTreeMap<Arc<str>, Entry>,
     highest: u64,
     root: Option<Root>,
     /// The root element is not `Relationships` in the relationships namespace.
@@ -593,20 +594,18 @@ impl Reading {
                     relationship: Ok(relationship),
                     ..
                 }) => {
-                    if self.relationships.contains_key(&relationship.id) {
+                    let btree_map::Entry::Vacant(free) =
+                        self.relationships.entry(relationship.id.clone())
+                    else {
                         self.broken = Some(RelationshipsError::DuplicateId);
                         return;
-                    }
+                    };
                     self.items.push(Item::Relationship(relationship.id.clone()));
                     self.highest = self.highest.max(id_number(&relationship.id).unwrap_or(0));
-                    self.relationships.insert(
-                        relationship.id.clone(),
-                        Entry {
-                            relationship,
-                            raw: Some(end.element_span()),
-                            indent: String::new(),
-                        },
-                    );
+                    free.insert(Entry {
+                        relationship,
+                        written: Written::Original(end.element_span()),
+                    });
                 }
                 // An element from another namespace, kept as written and not interpreted.
                 None => self.items.push(Item::Extension(end.element_span())),
@@ -637,7 +636,7 @@ impl Reading {
     }
 }
 
-/// Reads the attributes of a `Relationship` start tag. Attributes it does not know, and its content, stay in the original text. Identifiers are XML names (`xsd:ID`), so one longer than `max_id_length` bytes, the limit on XML names, is refused: each is kept several times.
+/// Reads the attributes of a `Relationship` start tag. Attributes it does not know, and its content, stay in the original text. Identifiers are XML names (`xsd:ID`), so one longer than `max_id_length` bytes, the limit on XML names, is refused.
 fn read_relationship(
     tag: &StartTag<'_>,
     max_id_length: usize,
@@ -659,12 +658,12 @@ fn read_relationship(
         Some("External") => TargetMode::External,
         Some(_) => return Err(RelationshipsError::InvalidTargetMode),
     };
-    Ok(Relationship::new(
-        id,
-        relationship_type,
-        target,
+    Ok(Relationship {
+        id: id.into(),
+        relationship_type: relationship_type.into(),
+        target: target.into(),
         target_mode,
-    ))
+    })
 }
 
 #[cfg(test)]
@@ -790,8 +789,58 @@ mod tests {
     }
 
     #[test]
+    fn gives_back_the_relationship_that_was_removed() {
+        let mut relationships = parse(WORD).unwrap();
+        let added = Relationship::new(
+            relationships.next_id(),
+            HYPERLINK,
+            "https://example.com/",
+            TargetMode::External,
+        );
+        relationships.add(added.clone()).unwrap();
+        assert_eq!(relationships.get("rId4"), Some(&added));
+        assert_eq!(relationships.remove("rId4"), Some(added));
+        assert_eq!(relationships.remove("rId4"), None);
+        assert_eq!(
+            relationships.remove("rId3"),
+            Some(Relationship::new(
+                "rId3",
+                "http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties",
+                "docProps/app.xml",
+                TargetMode::Internal,
+            ))
+        );
+        let ids: Vec<&str> = relationships.iter().map(Relationship::id).collect();
+        assert_eq!(ids, ["rId2", "rId1"]);
+    }
+
+    #[test]
+    fn keeps_one_copy_of_each_identifier() {
+        // Identifiers may be as long as XML names, and a package may have tens of thousands, so a relationship, the key that finds it and its place in the document share one string.
+        let mut relationships = parse(WORD).unwrap();
+        relationships
+            .add(Relationship::new("rId4", "t", "x", TargetMode::Internal))
+            .unwrap();
+        let mut found = 0;
+        for item in &relationships.items {
+            let Item::Relationship(id) = item else {
+                continue;
+            };
+            let (key, entry) = relationships.relationships.get_key_value(id).unwrap();
+            assert_eq!(key.as_ptr(), id.as_ptr(), "the key of {id}");
+            assert_eq!(
+                entry.relationship.id().as_ptr(),
+                id.as_ptr(),
+                "the relationship {id}"
+            );
+            found += 1;
+        }
+        assert_eq!(found, 4);
+    }
+
+    #[test]
     fn refuses_identifiers_longer_than_xml_names() {
-        // Identifiers are XML names, and each is kept several times, so one longer than the limit on XML names is refused (the review of pull request 17).
+        // Identifiers are XML names, so one longer than the limit on XML names is refused (the review of pull request 17, when each was kept several times).
         let limit = Limits::default().max_xml_name_length;
         let part = |length: usize| {
             format!(
