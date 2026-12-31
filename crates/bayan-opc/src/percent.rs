@@ -64,7 +64,7 @@ pub(crate) fn is_ucschar(character: char) -> bool {
 }
 
 /// The byte encoded by `%XY` at `at`.
-pub(crate) fn encoded_byte(bytes: &[u8], at: usize) -> Option<u8> {
+fn encoded_byte(bytes: &[u8], at: usize) -> Option<u8> {
     if *bytes.get(at)? != b'%' {
         return None;
     }

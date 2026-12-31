@@ -5,9 +5,6 @@ use core::fmt;
 use core::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-/// How many bytes of two names are compared at once while they are the same.
-const PIECE: usize = 16;
-
 /// A name that its clones share, so that a package holds it once however many places need it. Two names are equal when they differ at most in the case of ASCII letters; each keeps the spelling it was made with.
 #[derive(Clone)]
 pub(crate) struct SharedName(Arc<str>);
@@ -62,20 +59,22 @@ impl Hash for SharedName {
 }
 
 /// What is left of `left` and of `right` after the beginning that they share but for the case of ASCII letters.
-pub(crate) fn after_common_beginning<'a>(
+fn after_common_beginning<'a>(left: &'a [u8], right: &'a [u8]) -> (&'a [u8], &'a [u8]) {
+    // Large pieces first, because names may share hundreds of bytes, then smaller ones for what is left and for short names.
+    let (left, right) = after_common_pieces::<16>(left, right);
+    let (left, right) = after_common_pieces::<4>(left, right);
+    after_common_pieces::<1>(left, right)
+}
+
+/// What is left of `left` and of `right` after the pieces of `N` bytes at their beginnings that are the same but for the case of ASCII letters.
+fn after_common_pieces<'a, const N: usize>(
     mut left: &'a [u8],
     mut right: &'a [u8],
 ) -> (&'a [u8], &'a [u8]) {
-    // Pieces first, because names may share hundreds of bytes. Pieces that are the same are mostly spelled alike, which is found out faster.
-    while let Some((left_piece, left_rest)) = left.split_first_chunk::<PIECE>()
-        && let Some((right_piece, right_rest)) = right.split_first_chunk::<PIECE>()
+    // Pieces that are the same are mostly spelled alike, which is found out faster.
+    while let Some((left_piece, left_rest)) = left.split_first_chunk::<N>()
+        && let Some((right_piece, right_rest)) = right.split_first_chunk::<N>()
         && (left_piece == right_piece || left_piece.eq_ignore_ascii_case(right_piece))
-    {
-        (left, right) = (left_rest, right_rest);
-    }
-    while let Some((left_byte, left_rest)) = left.split_first()
-        && let Some((right_byte, right_rest)) = right.split_first()
-        && left_byte.eq_ignore_ascii_case(right_byte)
     {
         (left, right) = (left_rest, right_rest);
     }
@@ -105,4 +104,27 @@ pub(crate) fn every_sequence(pieces: &[&str], longest: usize) -> Vec<String> {
         shorter = longer;
     }
     sequences
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compares_names_that_begin_alike_however_long_their_beginning() {
+        let endings = every_sequence(&["a", "B", "b", "_", "é"], 2);
+        for length in 0..40 {
+            let beginning: String = "wORd/média%20".chars().cycle().take(length).collect();
+            let other_beginning = beginning.to_ascii_uppercase();
+            for ending in &endings {
+                for other_ending in &endings {
+                    let left = format!("{beginning}{ending}");
+                    let right = format!("{other_beginning}{other_ending}");
+                    let expected = left.to_ascii_lowercase().cmp(&right.to_ascii_lowercase());
+                    let compared = SharedName::new(&left).cmp(&SharedName::new(&right));
+                    assert_eq!(compared, expected, "{left:?} {right:?}");
+                }
+            }
+        }
+    }
 }
