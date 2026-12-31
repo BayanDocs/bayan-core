@@ -106,8 +106,8 @@ pub struct Relationships {
     original: Option<Original>,
     /// The relationships, the elements from other namespaces, and the text between them, in document order.
     items: Vec<Item>,
-    /// The relationships, by identifier.
-    relationships: BTreeMap<Arc<str>, Entry>,
+    /// The relationships, by identifier, each in a box of its own: a node of the map has room for eleven values, and most relationships parts have fewer relationships than that, often only one.
+    relationships: BTreeMap<Arc<str>, Box<Entry>>,
     /// The highest number among the identifiers `rId` followed by decimal digits, 0 if there is none, so that [`Relationships::next_id`] takes constant time.
     highest: u64,
     /// A number below which every identifier `rId1`, `rId2`, … is taken, so that [`Relationships::next_id`] finds the first free one quickly when the highest number is `u64::MAX`.
@@ -315,10 +315,10 @@ impl Relationships {
         self.highest = self.highest.max(id_number(&relationship.id).unwrap_or(0));
         self.relationships.insert(
             relationship.id.clone(),
-            Entry {
+            Box::new(Entry {
                 relationship,
                 written: Written::New { indent },
-            },
+            }),
         );
         self.skip_taken_numbers();
         self.modified = true;
@@ -504,7 +504,7 @@ fn id_number(id: &str) -> Option<u64> {
 /// What reading a relationships part has found so far. Its rules are checked in their order of precedence at the end ([`Relationships::parse_entry`]), so reading notes the first break of each, and stops keeping relationships after one.
 struct Reading {
     items: Vec<Item>,
-    relationships: BTreeMap<Arc<str>, Entry>,
+    relationships: BTreeMap<Arc<str>, Box<Entry>>,
     highest: u64,
     root: Option<Root>,
     /// The root element is not `Relationships` in the relationships namespace.
@@ -603,10 +603,10 @@ impl Reading {
                     };
                     self.items.push(Item::Relationship(relationship.id.clone()));
                     self.highest = self.highest.max(id_number(&relationship.id).unwrap_or(0));
-                    free.insert(Entry {
+                    free.insert(Box::new(Entry {
                         relationship,
                         written: Written::Original(end.element_span()),
-                    });
+                    }));
                 }
                 // An element from another namespace, kept as written and not interpreted.
                 None => self.items.push(Item::Extension(end.element_span())),
