@@ -6,7 +6,8 @@
 
 use bayan_opc::zip::ZipArchive;
 use bayan_opc::{
-    Error, LimitError, Limits, Package, PackageError, RelationshipsError, XmlErrorKind, ZipError,
+    CorePropertiesError, Error, LimitError, Limits, Package, PackageError, PartName,
+    RelationshipsError, XmlErrorKind, ZipError,
 };
 
 use craft::{Archive, Descriptor, Item, Symbol};
@@ -1326,6 +1327,71 @@ fn refuses_packages_that_break_the_packaging_rules() {
 }
 
 #[test]
+fn names_the_first_derivable_part_and_the_shortest_name_it_is_derivable_from() {
+    // Every package of up to five of these parts, in every order: which entry the error names must not depend on how the reader looks for such names. `a-b` stands between `a` and what is derivable from it when names are compared byte by byte, because `-` comes before `/`.
+    const NAMES: [&str; 7] = ["a", "A/b", "a/B/c", "a-b", "a/c.xml", "ab", "b"];
+    let mut selections = vec![Vec::new()];
+    let mut shorter = 0;
+    for _ in 0..5 {
+        let longer = selections.len();
+        for index in shorter..longer {
+            for name in NAMES {
+                if !selections[index].contains(&name) {
+                    let mut selection = selections[index].clone();
+                    selection.push(name);
+                    selections.push(selection);
+                }
+            }
+        }
+        shorter = longer;
+    }
+    assert_eq!(selections.len(), 1 + 7 + 42 + 210 + 840 + 2_520);
+    for selection in selections {
+        let mut items = vec![package_items().remove(0)];
+        items.extend(selection.iter().map(|name| Item::stored(name, b"x")));
+        let bytes = Archive::new(items).build();
+        // By the definition (ECMA-376 Part 2 §6.2.2.3): a name is derivable from another when it continues it with a slash and more, in any case. The content types stream is entry 0.
+        let begins = |name: &str, other: &str| {
+            let (name, other) = (name.to_ascii_lowercase(), other.to_ascii_lowercase());
+            name.starts_with(&format!("{other}/"))
+        };
+        let expected = selection.iter().enumerate().find_map(|(entry, name)| {
+            let others = selection.iter().enumerate();
+            let (other, _) = others
+                .filter(|(_, other)| begins(name, other))
+                .min_by_key(|(_, other)| other.len())?;
+            Some(PackageError::DerivablePartName {
+                entry: entry + 1,
+                other: other + 1,
+            })
+        });
+        match (Package::open(&bytes, &Limits::default()), expected) {
+            (Err(Error::Package(error)), Some(expected)) => {
+                assert_eq!(error, expected, "{selection:?}");
+            }
+            (Ok(package), None) => {
+                // Every part is found by its name, in any case, and no other name is.
+                for name in NAMES {
+                    let entry = selection.iter().position(|selected| *selected == name);
+                    for spelling in [name.to_ascii_uppercase(), name.to_ascii_lowercase()] {
+                        let name = PartName::new(&format!("/{spelling}")).unwrap();
+                        let found = package.entry_of(&name);
+                        // The message names the test's own spelling, not the part name: code scanning counts every part name as data that must not reach a log, because bayan-opc makes part names with a function named `trusted`.
+                        assert_eq!(
+                            found,
+                            entry.map(|entry| entry + 1),
+                            "{selection:?} /{spelling}"
+                        );
+                        assert_eq!(package.contains(&name), entry.is_some());
+                    }
+                }
+            }
+            (other, expected) => panic!("{selection:?}: {other:?} instead of {expected:?}"),
+        }
+    }
+}
+
+#[test]
 fn refuses_entity_expansion_in_metadata() {
     let billion_laughs = b"<?xml version=\"1.0\"?><!DOCTYPE lolz [<!ENTITY lol \"lol\"><!ENTITY lol9 \"&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;\">]><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">&lol9;</Types>";
     let items = vec![Item::deflated("[Content_Types].xml", billion_laughs)];
@@ -1583,6 +1649,87 @@ fn reads_core_properties_within_what_opening_left() {
         title(&bytes, &total(metadata - 1)),
         Err(Error::Limit(LimitError::MetadataTotalTooLarge { .. }))
     ));
+}
+
+#[test]
+fn finds_the_core_properties_by_the_name_their_target_resolves_to() {
+    // A target can be nearly as long as the largest metadata part and still name a part: with segments that `.` and `..` remove again, or with every character of the longest name percent-encoded, which takes three times its bytes.
+    let core_type =
+        "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties";
+    let core: &[u8] = b"<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:title>T</dc:title></cp:coreProperties>";
+    // The title of a package whose core properties part is the entry `name`, with these relationships.
+    let title = |name: &str, relationships: &str| {
+        let rels = format!(
+            "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{relationships}</Relationships>"
+        );
+        let mut items = package_items();
+        items.push(Item::stored("_rels/.rels", rels.as_bytes()));
+        items.push(Item::stored(name, core));
+        let bytes = Archive::new(items).build();
+        let package = Package::open(&bytes, &Limits::default()).unwrap();
+        package
+            .core_properties()
+            .map(|properties| properties.map(|properties| properties.title.unwrap()))
+    };
+    let relationship =
+        |target: &str| format!("<Relationship Id=\"c\" Type=\"{core_type}\" Target=\"{target}\"/>");
+    let found = Ok(Some("T".to_owned()));
+    for target in [
+        "docProps/core.xml".to_owned(),
+        "/docProps/core.xml".to_owned(),
+        "DOCPROPS/Core.XML?query#fragment".to_owned(),
+        "../docProps/x/./.././core.xml".to_owned(),
+        "x/../".repeat(20_000) + "docProps/core.xml",
+        "中".repeat(100_000) + "/../docProps/core.xml",
+    ] {
+        assert_eq!(
+            title("docProps/core.xml", &relationship(&target)),
+            found,
+            "a target of {} bytes",
+            target.len()
+        );
+    }
+    for (longest, encoded) in [
+        ("é".repeat(512), "%C3%A9".repeat(512)),
+        ("中".repeat(341) + "a", "%E4%B8%AD".repeat(341) + "A"),
+    ] {
+        assert_eq!(longest.len(), Limits::default().max_name_length);
+        for target in [&longest, &encoded, &format!("x/../{encoded}")] {
+            assert_eq!(title(&longest, &relationship(target)), found);
+        }
+    }
+
+    let error = |error| Err(Error::Package(PackageError::CoreProperties(error)));
+    for target in [
+        String::new(),
+        "docProps/none.xml".to_owned(),
+        "docProps/".to_owned(),
+        "docProps/core.xml/.".to_owned(),
+        "docProps core.xml".to_owned(),
+        "http://example.com/docProps/core.xml".to_owned(),
+        "中".repeat(100_000),
+        "%E4%B8%AD".repeat(30_000),
+        "a/".repeat(100_000) + "docProps/core.xml",
+    ] {
+        assert_eq!(
+            title("docProps/core.xml", &relationship(&target)),
+            error(CorePropertiesError::MissingPart),
+            "a target of {} bytes",
+            target.len()
+        );
+    }
+    let external = relationship("docProps/core.xml").replace("/>", " TargetMode=\"External\"/>");
+    assert_eq!(
+        title("docProps/core.xml", &external),
+        error(CorePropertiesError::MissingPart)
+    );
+    let two = relationship("docProps/core.xml")
+        + &relationship("docProps/core.xml").replace("Id=\"c\"", "Id=\"d\"");
+    assert_eq!(
+        title("docProps/core.xml", &two),
+        error(CorePropertiesError::MultipleCoreProperties)
+    );
+    assert_eq!(title("docProps/core.xml", ""), Ok(None));
 }
 
 /// A relationships part holding `count` tiny elements from another namespace.

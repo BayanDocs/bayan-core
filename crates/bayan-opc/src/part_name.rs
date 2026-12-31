@@ -2,8 +2,8 @@
 
 use core::cmp::Ordering;
 use core::fmt;
-use core::hash::{Hash, Hasher};
 
+use crate::ignore_case::{SharedName, first_difference};
 use crate::percent;
 use crate::{PartNameError, TargetError};
 
@@ -13,11 +13,9 @@ const PACKAGE_RELATIONSHIPS: &str = "/_rels/.rels";
 /// The name of a part, such as `/word/document.xml`: a slash followed by non-empty segments separated by slashes (ECMA-376 Part 2 §6.2.2).
 ///
 /// A part name is checked when it is made, so every `PartName` is valid. Two part names are equal when they are equivalent, that is when they differ at most in the case of ASCII letters (`/Word/Document.xml` equals `/word/document.xml`), but a part name keeps the spelling it was made with, which is the spelling written back. Non-ASCII characters are written as themselves (the 2021 edition of the standard allows them); in a ZIP archive they are percent-encoded ([`PartName::zip_name`]).
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PartName {
-    name: String,
-    /// The name with ASCII letters in lower case, which decides equivalence.
-    key: String,
+    name: SharedName,
 }
 
 impl PartName {
@@ -28,13 +26,23 @@ impl PartName {
     /// A [`PartNameError`] if `name` breaks the part name grammar: it must start with `/`, have no empty segment and no segment that ends with a dot, use only the characters of IRI path segments (RFC 3987), and percent-encode no character that it could write as itself, nor a slash or backslash.
     pub fn new(name: &str) -> Result<PartName, PartNameError> {
         validate(name)?;
-        Ok(PartName::trusted(name.to_owned()))
+        Ok(PartName::trusted(name))
     }
 
-    /// A part name from a string that is known to be valid.
-    fn trusted(name: String) -> PartName {
-        let key = name.to_ascii_lowercase();
-        PartName { name, key }
+    /// A part name from a text that is known to be valid.
+    fn trusted(name: &str) -> PartName {
+        PartName {
+            name: SharedName::new(name),
+        }
+    }
+
+    /// The part name that `path`, the path a relationship's target resolves to ([`RelationshipSource::resolve_path`]), spells: its percent-encoded characters decoded where part names hold them as themselves, as in [`PartName::from_zip_name`].
+    ///
+    /// # Errors
+    ///
+    /// A [`PartNameError`] if the result is not a valid part name.
+    pub(crate) fn from_path(path: &str) -> Result<PartName, PartNameError> {
+        PartName::new(&percent::decode_ucschar(path))
     }
 
     /// The part name of a ZIP entry name: the characters that part names hold as themselves percent-decoded (`é` for `%C3%A9`, but `%C2%80` stays as it is) and a slash added in front (§7.3.5).
@@ -51,12 +59,12 @@ impl PartName {
 
     /// The part name as written.
     pub fn as_str(&self) -> &str {
-        &self.name
+        self.name.as_str()
     }
 
     /// The name of the ZIP entry that holds the part: without the leading slash, and with non-ASCII characters percent-encoded, because ZIP entry names in a package are ASCII (§7.3.3, §7.3.4).
     pub fn zip_name(&self) -> String {
-        let without_slash = self.name.get(1..).unwrap_or_default();
+        let without_slash = self.as_str().get(1..).unwrap_or_default();
         percent::encode_non_ascii(without_slash).into_owned()
     }
 
@@ -68,15 +76,22 @@ impl PartName {
 
     /// The last segment.
     fn last_segment(&self) -> &str {
-        self.name.rsplit('/').next().unwrap_or_default()
+        self.as_str().rsplit('/').next().unwrap_or_default()
     }
 
     /// Whether this is the name of a relationships part: its second-to-last segment is `_rels` and its last ends with `.rels`, compared without regard to the case of ASCII letters (§6.2.2.2).
     pub fn is_relationships_part(&self) -> bool {
-        let mut segments = self.key.rsplit('/');
+        let mut segments = self.as_str().rsplit('/');
         let last = segments.next().unwrap_or_default();
         let parent = segments.next().unwrap_or_default();
-        parent == "_rels" && last.ends_with(".rels") && segments.next().is_some()
+        let ending = last
+            .len()
+            .checked_sub(".rels".len())
+            .and_then(|start| last.get(start..))
+            .unwrap_or_default();
+        parent.eq_ignore_ascii_case("_rels")
+            && ending.eq_ignore_ascii_case(".rels")
+            && segments.next().is_some()
     }
 
     /// The source of the relationships that this relationships part holds: the package for `/_rels/.rels`, otherwise the part whose name this one is made from (`/word/_rels/document.xml.rels` holds the relationships of `/word/document.xml`). `None` if this is not a relationships part.
@@ -88,14 +103,15 @@ impl PartName {
         if !self.is_relationships_part() {
             return None;
         }
-        if self.key == PACKAGE_RELATIONSHIPS {
+        let written = self.as_str();
+        if written.eq_ignore_ascii_case(PACKAGE_RELATIONSHIPS) {
             return Some(Ok(RelationshipSource::Package));
         }
         // Remove the `_rels` segment and the `.rels` ending, keeping the spelling of the rest.
-        let last_slash = self.name.rfind('/')?;
-        let parent_slash = self.name.get(..last_slash)?.rfind('/')?;
-        let folder = self.name.get(..=parent_slash)?;
-        let last = self.name.get(last_slash + 1..)?;
+        let last_slash = written.rfind('/')?;
+        let parent_slash = written.get(..last_slash)?.rfind('/')?;
+        let folder = written.get(..=parent_slash)?;
+        let last = written.get(last_slash + 1..)?;
         let source = last.get(..last.len().checked_sub(".rels".len())?)?;
         let mut name = String::with_capacity(folder.len() + source.len());
         name.push_str(folder);
@@ -105,65 +121,46 @@ impl PartName {
 
     /// The name of the relationships part that holds this part's relationships: `_rels` inserted before the last segment and `.rels` added to it (§6.5.2.3).
     pub fn relationships_part(&self) -> PartName {
-        let last_slash = self.name.rfind('/').unwrap_or_default();
-        let (folder, last) = self.name.split_at(last_slash + 1);
-        let mut name = String::with_capacity(self.name.len() + "_rels/.rels".len());
+        let written = self.as_str();
+        let last_slash = written.rfind('/').unwrap_or_default();
+        let (folder, last) = written.split_at(last_slash + 1);
+        let mut name = String::with_capacity(written.len() + "_rels/.rels".len());
         name.push_str(folder);
         name.push_str("_rels/");
         name.push_str(last);
         name.push_str(".rels");
         // Valid: `_rels` and a valid last segment followed by `.rels` are valid segments.
-        PartName::trusted(name)
+        PartName::trusted(&name)
     }
 
     /// Whether this name is derivable from `other`: equivalent to `other` followed by a slash and more (`/a/b` is derivable from `/a`, §6.2.2.3).
     pub fn is_derivable_from(&self, other: &PartName) -> bool {
-        self.key.len() > other.key.len()
-            && self.key.starts_with(&other.key)
-            && self.key.as_bytes().get(other.key.len()) == Some(&b'/')
+        let other = other.as_str();
+        self.as_str()
+            .split_at_checked(other.len())
+            .is_some_and(|(beginning, rest)| {
+                rest.starts_with('/') && beginning.eq_ignore_ascii_case(other)
+            })
     }
 
-    /// The key that decides equivalence: the name with ASCII letters in lower case.
-    pub(crate) fn key(&self) -> &str {
-        &self.key
-    }
-}
-
-impl PartialEq for PartName {
-    fn eq(&self, other: &Self) -> bool {
-        self.key == other.key
-    }
-}
-
-impl Eq for PartName {}
-
-impl PartialOrd for PartName {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for PartName {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.key.cmp(&other.key)
-    }
-}
-
-impl Hash for PartName {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.key.hash(state);
+    /// Compares the names segment by segment, as the paths of a folder tree are sorted, so that everything derivable from a name follows it directly (`/a`, `/a/b`, `/a/b/c`, `/a-b`). The names' own order, which compares them as text, puts `/a-b` between `/a` and `/a/b`.
+    pub(crate) fn compare_as_paths(&self, other: &PartName) -> Ordering {
+        let (left, right) = first_difference(self.as_str(), other.as_str());
+        // Where the names part, one that ends there comes first (`None`), then one whose segment ends there, because that segment is the beginning of the other's; otherwise the bytes decide.
+        let rank = |byte: Option<u8>| byte.map(|byte| (byte != b'/', byte));
+        rank(left).cmp(&rank(right))
     }
 }
 
 impl fmt::Debug for PartName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("PartName").field(&self.name).finish()
+        f.debug_tuple("PartName").field(&self.as_str()).finish()
     }
 }
 
 impl fmt::Display for PartName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.name)
+        f.write_str(self.as_str())
     }
 }
 
@@ -180,7 +177,7 @@ impl RelationshipSource {
     /// The name of the relationships part that holds this source's relationships.
     pub fn relationships_part(&self) -> PartName {
         match self {
-            RelationshipSource::Package => PartName::trusted(PACKAGE_RELATIONSHIPS.to_owned()),
+            RelationshipSource::Package => PartName::trusted(PACKAGE_RELATIONSHIPS),
             RelationshipSource::Part(part) => part.relationships_part(),
         }
     }
@@ -191,12 +188,20 @@ impl RelationshipSource {
     ///
     /// [`TargetError::NotRelative`] if the target has a scheme (`http:`, `file:`, `C:`) or an authority (`//server`), [`TargetError::Empty`] if it refers to the source itself, and [`TargetError::InvalidPartName`] if the result is not a valid part name.
     pub fn resolve(&self, target: &str) -> Result<PartName, TargetError> {
+        PartName::from_path(&self.resolve_path(target)?).map_err(TargetError::InvalidPartName)
+    }
+
+    /// The path that `target` resolves to ([`RelationshipSource::resolve`]), before it is decoded and checked as a part name ([`PartName::from_path`]). While it is made, one copy of the path is in memory, not more: a target can be nearly as long as the largest metadata part.
+    ///
+    /// # Errors
+    ///
+    /// [`TargetError::NotRelative`] and [`TargetError::Empty`] as [`RelationshipSource::resolve`] gives them.
+    pub(crate) fn resolve_path(&self, target: &str) -> Result<String, TargetError> {
         let base = match self {
             RelationshipSource::Package => "/",
             RelationshipSource::Part(part) => part.as_str(),
         };
-        let path = resolve_reference(base, target)?;
-        PartName::new(&percent::decode_ucschar(&path)).map_err(TargetError::InvalidPartName)
+        resolve_reference(base, target)
     }
 }
 
@@ -227,50 +232,55 @@ fn resolve_reference(base: &str, reference: &str) -> Result<String, TargetError>
         merged.push_str(path);
         merged
     };
-    Ok(remove_dot_segments(&merged))
+    Ok(remove_dot_segments(merged))
 }
 
 /// RFC 3986 §5.2.4: removes `.` and `..` segments from an absolute path; a `..` at the root stays at the root.
-fn remove_dot_segments(path: &str) -> String {
-    let mut input = path;
-    let mut output = String::with_capacity(path.len());
-    while !input.is_empty() {
-        if let Some(rest) = input.strip_prefix("../") {
-            input = rest;
-        } else if let Some(rest) = input.strip_prefix("./") {
-            input = rest;
-        } else if let Some(rest) = input
-            .strip_prefix("/.")
-            .filter(|rest| rest.starts_with('/'))
-        {
-            // `/./…` becomes `/…`.
-            input = rest;
-        } else if input == "/." {
-            input = "/";
-        } else if let Some(rest) = input
-            .strip_prefix("/..")
-            .filter(|rest| rest.is_empty() || rest.starts_with('/'))
-        {
-            // `/../…` becomes `/…`, and `/..` becomes `/`.
-            input = if rest.is_empty() { "/" } else { rest };
-            let cut = output.rfind('/').unwrap_or_default();
-            output.truncate(cut);
-        } else if input == "." || input == ".." {
-            input = "";
-        } else {
-            // Move the first segment, with its leading slash if it has one, to the output.
-            let start = usize::from(input.starts_with('/'));
-            let end = input
-                .get(start..)
-                .and_then(|rest| rest.find('/'))
-                .map_or(input.len(), |slash| start + slash);
-            // `end` is the position of a slash or the end of the text, a boundary of a character either way, so the split always succeeds; were it ever to fail, the rest would move as one segment, which still ends the loop.
-            let (segment, rest) = input.split_at_checked(end).unwrap_or((input, ""));
-            output.push_str(segment);
-            input = rest;
+///
+/// It works in the memory of `path` itself: what stays of the path moves to its beginning, over what has been read.
+fn remove_dot_segments(path: impl Into<String>) -> String {
+    let mut path = path.into().into_bytes();
+    // `path[..kept]` is the output so far and `path[read..]` the input that is left; `kept` never passes `read`, because every segment that moves to the output leaves the input too.
+    let mut kept = 0;
+    let mut read = 0;
+    loop {
+        let input = path.get(read..).unwrap_or_default();
+        match input {
+            [b'.', b'.', b'/', ..] => read += 3,
+            // `./…` becomes `…`, and `/./…` becomes `/…`.
+            [b'.', b'/', ..] | [b'/', b'.', b'/', ..] => read += 2,
+            // `/.` becomes `/`.
+            b"/." => path.truncate(read + 1),
+            [b'/', b'.', b'.', rest @ ..] if rest.is_empty() || rest.starts_with(b"/") => {
+                // `/../…` becomes `/…`, and `/..` becomes `/`.
+                if rest.is_empty() {
+                    path.truncate(read + 1);
+                } else {
+                    read += 3;
+                }
+                let output = path.get(..kept).unwrap_or_default();
+                kept = output
+                    .iter()
+                    .rposition(|&byte| byte == b'/')
+                    .unwrap_or_default();
+            }
+            b"" | b"." | b".." => break,
+            _ => {
+                // Move the first segment, with its leading slash if it has one, to the output.
+                let mut rest = input.iter().skip(1);
+                let segment = rest
+                    .position(|&byte| byte == b'/')
+                    .map_or(input.len(), |slash| slash + 1);
+                // This cannot panic: the segment ends within the path, and it moves towards the beginning or stays where it is.
+                path.copy_within(read..read + segment, kept);
+                kept += segment;
+                read += segment;
+            }
         }
     }
-    output
+    path.truncate(kept);
+    // Only whole segments moved, and they begin and end at a slash or at an end of the path, so the bytes are still UTF-8. Were they ever not, the path would become empty, which no part name is.
+    String::from_utf8(path).unwrap_or_default()
 }
 
 /// Checks `name` against the part name grammar of §6.2.2.2.
@@ -339,7 +349,12 @@ fn is_ascii_unreserved(character: char) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use core::hash::{Hash, Hasher};
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::hash::DefaultHasher;
+
     use super::*;
+    use crate::ignore_case::every_sequence;
 
     fn name(text: &str) -> PartName {
         PartName::new(text).unwrap()
@@ -406,6 +421,73 @@ mod tests {
         assert_eq!(name("/Word/Document.XML").as_str(), "/Word/Document.XML");
     }
 
+    /// Every name of up to three of these pieces, valid or not: a slash, letters in both cases, a character before the slash and one between the upper-case and the lower-case letters in the order of their codes, and a character beyond ASCII.
+    fn short_names() -> Vec<PartName> {
+        every_sequence(&["/", "a", "B", "b", "-", "_", "é"], 3)
+            .iter()
+            .map(|name| PartName::trusted(name))
+            .collect()
+    }
+
+    #[test]
+    fn compares_names_as_their_lower_case_copies() {
+        let names = short_names();
+        let copies: Vec<String> = names
+            .iter()
+            .map(|name| name.as_str().to_ascii_lowercase())
+            .collect();
+        for (left, left_copy) in names.iter().zip(&copies) {
+            for (right, right_copy) in names.iter().zip(&copies) {
+                assert_eq!(left == right, left_copy == right_copy, "{left:?} {right:?}");
+                let expected = left_copy.cmp(right_copy);
+                assert_eq!(left.cmp(right), expected, "{left:?} {right:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn hashes_equal_names_alike() {
+        let hash = |name: &PartName| {
+            let mut hasher = DefaultHasher::new();
+            name.hash(&mut hasher);
+            hasher.finish()
+        };
+        let names = short_names();
+        let mut hashes: BTreeMap<String, u64> = BTreeMap::new();
+        for name in &names {
+            let copy = name.as_str().to_ascii_lowercase();
+            assert_eq!(*hashes.entry(copy).or_insert(hash(name)), hash(name));
+        }
+        // Names that are not equal have hashes of their own.
+        let distinct: BTreeSet<u64> = hashes.values().copied().collect();
+        assert_eq!(distinct.len(), hashes.len());
+    }
+
+    #[test]
+    fn compares_names_as_paths_segment_by_segment() {
+        let names = short_names();
+        let copies: Vec<String> = names
+            .iter()
+            .map(|name| name.as_str().to_ascii_lowercase())
+            .collect();
+        for (left, left_copy) in names.iter().zip(&copies) {
+            for (right, right_copy) in names.iter().zip(&copies) {
+                assert_eq!(
+                    left.compare_as_paths(right),
+                    left_copy.split('/').cmp(right_copy.split('/')),
+                    "{left:?} {right:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn shares_its_string_with_its_clones() {
+        // An opened package holds a part's name in several places, such as a part and its override in the content types stream.
+        let name = name("/word/document.xml");
+        assert!(core::ptr::eq(name.as_str(), name.clone().as_str()));
+    }
+
     #[test]
     fn maps_to_and_from_zip_entry_names() {
         assert_eq!(
@@ -449,6 +531,17 @@ mod tests {
             RelationshipSource::Package.relationships_part(),
             name("/_rels/.rels")
         );
+        // Names that differ only in the case of their letters are equal, so the spelling is compared as text.
+        for (part, relationships) in [
+            ("/word/document.xml", "/word/_rels/document.xml.rels"),
+            ("/Word/Doc.XML", "/Word/_rels/Doc.XML.rels"),
+        ] {
+            assert_eq!(name(part).relationships_part().as_str(), relationships);
+        }
+        assert_eq!(
+            RelationshipSource::Package.relationships_part().as_str(),
+            "/_rels/.rels"
+        );
         assert_eq!(
             name("/word/_rels/document.xml.rels").relationships_source(),
             Some(Ok(RelationshipSource::Part(document)))
@@ -486,6 +579,51 @@ mod tests {
         assert!(!name("/ab").is_derivable_from(&name("/a")));
         assert!(!name("/a").is_derivable_from(&name("/a")));
         assert!(!name("/a").is_derivable_from(&name("/a/b")));
+    }
+
+    #[test]
+    fn finds_relationships_parts_and_derivable_names_in_any_case() {
+        // By their definitions, on lower-case copies (§6.2.2.2 and §6.2.2.3).
+        let pieces = ["/", "a", "É", "_rels", "/_RELS/", ".rels", ".Rels"];
+        let names: Vec<PartName> = every_sequence(&pieces, 5)
+            .iter()
+            .map(|name| PartName::trusted(name))
+            .collect();
+        let mut found = 0;
+        for name in &names {
+            let copy = name.as_str().to_ascii_lowercase();
+            let segments: Vec<&str> = copy.split('/').collect();
+            let is_relationships_part =
+                matches!(segments[..], [_, .., "_rels", last] if last.ends_with(".rels"));
+            assert_eq!(
+                name.is_relationships_part(),
+                is_relationships_part,
+                "{name}"
+            );
+            let source = name.relationships_source();
+            assert_eq!(source.is_some(), is_relationships_part, "{name}");
+            found += usize::from(is_relationships_part);
+            let is_package = source == Some(Ok(RelationshipSource::Package));
+            assert_eq!(is_package, copy == "/_rels/.rels", "{name}");
+            if let Some(Ok(RelationshipSource::Part(part))) = source {
+                // The source keeps the spelling, and its relationships part is this one.
+                assert!(
+                    name.as_str()
+                        .starts_with(part.as_str().rsplit_once('/').unwrap().0)
+                );
+                assert_eq!(part.relationships_part(), *name);
+            }
+        }
+        assert_eq!(found, 2072);
+        let names = short_names();
+        for name in &names {
+            let copy = name.as_str().to_ascii_lowercase();
+            for other in &names {
+                let begins = format!("{}/", other.as_str().to_ascii_lowercase());
+                let expected = copy.starts_with(&begins);
+                assert_eq!(name.is_derivable_from(other), expected, "{name} {other}");
+            }
+        }
     }
 
     #[test]
@@ -639,6 +777,31 @@ mod tests {
             shorter = longest;
         }
         assert_eq!(paths.len(), 21_845);
+        for path in &paths {
+            assert_eq!(
+                remove_dot_segments(path),
+                remove_dot_segments_before(path),
+                "{path:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn removes_dot_segments_in_place_as_before() {
+        // Every path of one to six of these segments, the first one empty in an absolute path: 6 + 36 + … + 46,656 = 55,986 paths, in which segments of different lengths move over what was removed before them.
+        let segments = ["", ".", "..", "a", "é中", "..b"];
+        let mut paths = segments.map(str::to_owned).to_vec();
+        let mut shorter = 0;
+        for _ in 1..6 {
+            let longest = paths.len();
+            for index in shorter..longest {
+                for segment in segments {
+                    paths.push(format!("{}/{segment}", paths[index]));
+                }
+            }
+            shorter = longest;
+        }
+        assert_eq!(paths.len(), 55_986);
         for path in &paths {
             assert_eq!(
                 remove_dot_segments(path),

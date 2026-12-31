@@ -9,10 +9,10 @@ use miniz_oxide::inflate::core::{DecompressorOxide, decompress_with_limit};
 use super::crc32::Crc32;
 use super::{
     CENTRAL_HEADER, CENTRAL_HEADER_SIZE, CompressionMethod, DATA_DESCRIPTOR, DIGITAL_SIGNATURE,
-    END_OF_CENTRAL_DIRECTORY, END_OF_CENTRAL_DIRECTORY_SIZE, LOCAL_HEADER, LOCAL_HEADER_SIZE,
-    UNICODE_PATH_EXTRA, ZIP64_END_OF_CENTRAL_DIRECTORY, ZIP64_END_OF_CENTRAL_DIRECTORY_SIZE,
-    ZIP64_EXTRA, ZIP64_LOCATOR, ZIP64_LOCATOR_SIZE, check_name, equivalence_key, flags, u16_at,
-    u32_at, u64_at,
+    END_OF_CENTRAL_DIRECTORY, END_OF_CENTRAL_DIRECTORY_SIZE, EquivalentName, LOCAL_HEADER,
+    LOCAL_HEADER_SIZE, UNICODE_PATH_EXTRA, ZIP64_END_OF_CENTRAL_DIRECTORY,
+    ZIP64_END_OF_CENTRAL_DIRECTORY_SIZE, ZIP64_EXTRA, ZIP64_LOCATOR, ZIP64_LOCATOR_SIZE,
+    check_name, flags, u16_at, u32_at, u64_at,
 };
 use crate::{Error, LimitError, Limits, ZipError};
 
@@ -38,13 +38,15 @@ const MAX_64: u64 = i64::MAX.unsigned_abs();
 #[derive(Clone, Debug)]
 pub struct ZipArchive<'a> {
     data: &'a [u8],
-    entries: Vec<ZipEntry>,
+    entries: Vec<ZipEntry<'a>>,
 }
 
 /// One entry of an archive, as its central directory header describes it, after the reader checked it against the entry's local header.
+///
+/// Its name is not a copy but the bytes of the archive that spell it, so an entry can be kept as long as the archive's bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ZipEntry {
-    name: String,
+pub struct ZipEntry<'a> {
+    name: &'a str,
     method: CompressionMethod,
     crc32: u32,
     compressed_size: u64,
@@ -54,10 +56,10 @@ pub struct ZipEntry {
     folder: bool,
 }
 
-impl ZipEntry {
+impl<'a> ZipEntry<'a> {
     /// The entry's name, exactly as the archive spells it (packages use ASCII names; non-ASCII characters of part names are percent-encoded).
-    pub fn name(&self) -> &str {
-        &self.name
+    pub fn name(&self) -> &'a str {
+        self.name
     }
 
     /// How the entry's data is stored.
@@ -138,10 +140,8 @@ struct Directory {
 }
 
 /// The fields of a central directory header that the reader keeps while it checks the local header.
-struct Central {
-    name: String,
-    name_bytes_offset: usize,
-    name_length: usize,
+struct Central<'a> {
+    name: &'a str,
     flags: u16,
     method: CompressionMethod,
     method_code: u16,
@@ -178,7 +178,8 @@ impl<'a> ZipArchive<'a> {
         let mut entries = Vec::with_capacity(count);
         // The extent of every entry in the archive (local header, data and data descriptor), to find overlaps.
         let mut extents: Vec<(u64, u64, usize)> = Vec::with_capacity(count);
-        let mut names: BTreeMap<String, usize> = BTreeMap::new();
+        // The entry that each name belongs to, to find equivalent names.
+        let mut names: BTreeMap<EquivalentName<'a>, usize> = BTreeMap::new();
         let mut total: u64 = 0;
         let mut at = start;
         for index in 0..count {
@@ -186,15 +187,13 @@ impl<'a> ZipArchive<'a> {
             at = central.next;
             let central = central.entry;
 
-            let key = equivalence_key(&central.name);
-            if let Some(&first) = names.get(&key) {
+            if let Some(first) = names.insert(EquivalentName::new(central.name), index) {
                 return Err(ZipError::DuplicateName {
                     entry: index,
                     first,
                 }
                 .into());
             }
-            names.insert(key, index);
 
             check_sizes(&central, index, limits, &mut total)?;
             let (data_offset, extent_end) = read_local(data, &central, directory.offset, index)?;
@@ -227,7 +226,7 @@ impl<'a> ZipArchive<'a> {
     }
 
     /// The entries, in the order of the central directory.
-    pub fn entries(&self) -> &[ZipEntry] {
+    pub fn entries(&self) -> &[ZipEntry<'a>] {
         &self.entries
     }
 
@@ -236,7 +235,7 @@ impl<'a> ZipArchive<'a> {
     /// # Errors
     ///
     /// [`ZipError::NoSuchEntry`] if there is no entry at `index`.
-    pub fn entry(&self, index: usize) -> Result<&ZipEntry, Error> {
+    pub fn entry(&self, index: usize) -> Result<&ZipEntry<'a>, Error> {
         self.entries
             .get(index)
             .ok_or(Error::Zip(ZipError::NoSuchEntry))
@@ -458,19 +457,19 @@ fn find_end(data: &[u8]) -> Result<usize, ZipError> {
 }
 
 /// A central directory header that has been read, and where the next one starts.
-struct ReadCentral {
-    entry: Central,
+struct ReadCentral<'a> {
+    entry: Central<'a>,
     next: usize,
 }
 
 /// Reads and checks the central directory header at `at`, which must end before `end`.
-fn read_central(
-    data: &[u8],
+fn read_central<'a>(
+    data: &'a [u8],
     at: usize,
     end: usize,
     index: usize,
     limits: &Limits,
-) -> Result<ReadCentral, Error> {
+) -> Result<ReadCentral<'a>, Error> {
     let malformed = ZipError::MalformedDirectory;
     let header = data
         .get(at..end)
@@ -534,10 +533,9 @@ fn read_central(
     if !name_bytes.is_ascii() && flag_bits & flags::UTF8 == 0 {
         return Err(ZipError::UnsafeName { entry: index }.into());
     }
-    let name = std::str::from_utf8(name_bytes)
-        .map_err(|_| ZipError::UnsafeName { entry: index })?
-        .to_owned();
-    let folder = check_name(&name).ok_or(ZipError::UnsafeName { entry: index })?;
+    let name =
+        std::str::from_utf8(name_bytes).map_err(|_| ZipError::UnsafeName { entry: index })?;
+    let folder = check_name(name).ok_or(ZipError::UnsafeName { entry: index })?;
 
     // The ZIP64 extra field holds, in this order, exactly the values whose 32-bit fields are set to the marker.
     let extra = header.get(extra_start..comment_start).ok_or(malformed)?;
@@ -587,8 +585,6 @@ fn read_central(
     Ok(ReadCentral {
         entry: Central {
             name,
-            name_bytes_offset: at + name_start,
-            name_length,
             flags: flag_bits,
             method,
             method_code,
@@ -662,7 +658,7 @@ fn read_extra_fields(extra: &[u8], index: usize) -> Result<Option<&[u8]>, ZipErr
 
 /// Checks the entry's sizes against the limits and adds its uncompressed size to the running total.
 fn check_sizes(
-    central: &Central,
+    central: &Central<'_>,
     index: usize,
     limits: &Limits,
     total: &mut u64,
@@ -701,7 +697,7 @@ fn check_sizes(
 /// Reads and checks the entry's local header and data descriptor against its central directory header. Returns the offset of the entry's data and the end of everything the entry occupies, which must lie before the central directory at `directory`.
 fn read_local(
     data: &[u8],
-    central: &Central,
+    central: &Central<'_>,
     directory: u64,
     index: usize,
 ) -> Result<(u64, u64), Error> {
@@ -729,9 +725,7 @@ fn read_local(
     let local_name = header
         .get(LOCAL_HEADER_SIZE..LOCAL_HEADER_SIZE + name_length)
         .ok_or(malformed)?;
-    let central_name = data
-        .get(central.name_bytes_offset..central.name_bytes_offset + central.name_length)
-        .ok_or(malformed)?;
+    let central_name = central.name.as_bytes();
     // For a name beyond ASCII, the flag that marks it as UTF-8 must be the same too, or a tool that reads the local header would read it in code page 437.
     let utf8_differs = !central_name.is_ascii() && (flag_bits ^ central.flags) & flags::UTF8 != 0;
     if local_name != central_name
@@ -799,7 +793,7 @@ fn read_local(
 fn read_descriptor(
     data: &[u8],
     at: usize,
-    central: &Central,
+    central: &Central<'_>,
     zip64: bool,
     index: usize,
 ) -> Result<usize, ZipError> {
@@ -933,6 +927,27 @@ fn to_usize(value: u64) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::zip::ZipWriter;
+
+    #[test]
+    fn keeps_no_copy_of_the_names() {
+        // Each entry's name is the piece of the archive that spells it, so ten thousand long names cost an opened archive nothing.
+        let mut writer = ZipWriter::new();
+        for name in [
+            "word/document.xml",
+            "Word/Styles.XML",
+            "m%C3%A9dia/x",
+            "média/y",
+        ] {
+            writer.add_stored(name, b"").unwrap();
+        }
+        let data = writer.finish().unwrap();
+        let archive = ZipArchive::new(&data, &Limits::default()).unwrap();
+        assert_eq!(archive.entries().len(), 4);
+        for entry in archive.entries() {
+            assert!(data.as_ptr_range().contains(&entry.name().as_ptr()));
+        }
+    }
 
     #[test]
     fn hands_on_no_more_than_the_declared_size() {

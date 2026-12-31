@@ -13,6 +13,10 @@ pub use write::ZipWriter;
 
 pub use crc32::crc32;
 
+use core::cmp::Ordering;
+use core::hash::Hasher;
+use std::hash::DefaultHasher;
+
 use crate::percent;
 
 /// How an entry's data is stored. These are the only two methods packages may use (ECMA-376 Part 2 §7.3.6).
@@ -124,6 +128,65 @@ pub(crate) fn equivalence_key(name: &str) -> String {
     key
 }
 
+/// The bytes of the [`equivalence_key`] of `name`, one after the other: three for each byte beyond ASCII, and one for each other byte.
+fn key_bytes(name: &str) -> impl Iterator<Item = u8> {
+    name.bytes().flat_map(|byte| {
+        let (written, length) = if byte.is_ascii() {
+            ([byte.to_ascii_lowercase(), 0, 0], 1)
+        } else {
+            (percent::encode_byte(byte), 3)
+        };
+        written.into_iter().take(length)
+    })
+}
+
+/// An entry name while the reader looks for equivalent ones: two are equal exactly when their [`equivalence_key`]s are. No key is written out for it, because an archive may hold ten thousand names of a kilobyte each.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct EquivalentName<'a> {
+    /// A hash of the key, by which names are ordered first, because comparing two numbers is much faster than comparing two names. The keys decide between names whose hashes are equal.
+    hash: u64,
+    name: &'a str,
+}
+
+impl<'a> EquivalentName<'a> {
+    /// `name`, ready to be compared.
+    pub(crate) fn new(name: &'a str) -> Self {
+        // SipHash, not a simpler function whose results one can steer: an archive made on purpose, with thousands of names that differ but have one hash, would have all of them compared slowly. A new `DefaultHasher` always starts the same, without random keys, and nothing that a caller sees depends on the hash.
+        let mut hasher = DefaultHasher::new();
+        let mut key = key_bytes(name).peekable();
+        while key.peek().is_some() {
+            // Many bytes at once, because the hasher takes single bytes slowly. The zeros that fill up the last piece are the same for every spelling of the name.
+            let mut piece = [0; 64];
+            for (place, byte) in piece.iter_mut().zip(&mut key) {
+                *place = byte;
+            }
+            hasher.write(&piece);
+        }
+        let hash = hasher.finish();
+        Self { hash, name }
+    }
+}
+
+impl PartialEq for EquivalentName<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for EquivalentName<'_> {}
+
+impl PartialOrd for EquivalentName<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for EquivalentName<'_> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        (self.hash.cmp(&other.hash)).then_with(|| key_bytes(self.name).cmp(key_bytes(other.name)))
+    }
+}
+
 /// The little-endian `u16` at `at`, if the input is long enough.
 fn u16_at(data: &[u8], at: usize) -> Option<u16> {
     let bytes = data.get(at..at.checked_add(2)?)?;
@@ -145,6 +208,7 @@ fn u64_at(data: &[u8], at: usize) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ignore_case::every_sequence;
 
     #[test]
     fn accepts_ordinary_names_and_folders() {
@@ -184,6 +248,59 @@ mod tests {
             "word/doc\u{85}.xml",
         ] {
             assert_eq!(check_name(name), None, "{name:?}");
+        }
+    }
+
+    /// Every short name of what the key treats in its own way: a letter in both cases and a character between them, a character beyond ASCII, its percent-encoded bytes, one in each case, and a percent sign alone.
+    fn short_names() -> Vec<String> {
+        every_sequence(&["a", "A", "_", "é", "%c3", "%A9", "%"], 3)
+    }
+
+    #[test]
+    fn finds_exactly_the_equivalent_names_equal() {
+        let names = short_names();
+        for left in &names {
+            for right in &names {
+                let equivalent = equivalence_key(left) == equivalence_key(right);
+                let (one, other) = (EquivalentName::new(left), EquivalentName::new(right));
+                assert_eq!(one == other, equivalent, "{one:?} {other:?}");
+                assert_eq!(one.cmp(&other).is_eq(), equivalent, "{one:?} {other:?}");
+                // The hash alone tells these names apart, so that names rarely need to be compared.
+                assert_eq!(one.hash == other.hash, equivalent, "{one:?} {other:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn compares_names_whose_hashes_are_equal_as_their_keys_compare() {
+        // Names that differ can still have one hash.
+        let hash = 1;
+        let names = short_names();
+        let keys: Vec<String> = names.iter().map(|name| equivalence_key(name)).collect();
+        for (left, left_key) in names.iter().zip(&keys) {
+            for (right, right_key) in names.iter().zip(&keys) {
+                let one = EquivalentName { hash, name: left };
+                let other = EquivalentName { hash, name: right };
+                assert_eq!(
+                    one.cmp(&other),
+                    left_key.cmp(right_key),
+                    "{one:?} {other:?}"
+                );
+                assert_eq!(one == other, left_key == right_key, "{one:?} {other:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn hashes_the_whole_key_however_long_it_is() {
+        for length in 0..200 {
+            let name: String = "wORd/média%20".chars().cycle().take(length).collect();
+            let encoded = percent::encode_non_ascii(&name).to_ascii_uppercase();
+            let longer = format!("{name}x");
+            let [name, encoded, longer] =
+                [&name, &encoded, &longer].map(|name| EquivalentName::new(name));
+            assert_eq!(name.hash, encoded.hash, "{name:?} {encoded:?}");
+            assert_ne!(name.hash, longer.hash, "{name:?} {longer:?}");
         }
     }
 

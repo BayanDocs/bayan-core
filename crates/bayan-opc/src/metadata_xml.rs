@@ -9,6 +9,9 @@
 //!
 //! Writing is plain text, assembled by the models from the original text and new entries, with bayan-xml's rules for escaping, characters and names ([`escape_attribute`], [`escape_text`], [`is_xml_character`], [`is_ncname`]), which exist once, there.
 
+use std::borrow::Cow;
+use std::ops::Range;
+
 use bayan_xml::{Event, Reader, Source};
 
 use crate::{Error, LimitError, Limits, XmlError, XmlErrorKind};
@@ -27,18 +30,30 @@ pub(crate) struct Document {
     pub(crate) encoding: Encoding,
 }
 
+/// How a model writes one of its entries.
+#[derive(Clone, Debug)]
+pub(crate) enum Written {
+    /// As it was read: the element at this place in the original text.
+    Original(Range<usize>),
+    /// Anew, after this white space, copied from its neighbours.
+    New { indent: String },
+}
+
 /// Reads a metadata part, the content of the ZIP entry at `entry` (if known), within `limits`: first its size against [`Limits::max_metadata_size`], then its XML with bayan-xml, whose nodes it counts against `nodes`, a budget that the metadata parts of one package share.
+///
+/// `bytes` are released as soon as they are decoded, if the caller gives them away, and the text they were decoded into is the document's own text at the end, not a copy: so while `model` grows, the part is in memory once, as its text.
 ///
 /// `model` sees every event with its depth: for a start or end tag, the element's own depth (the root element is at depth 1); for anything else, the depth of the element it is in (0 outside the root element). The first error `model` returns is the part's error, unless the part turns out not to be acceptable XML; `model` sees no event after it.
 ///
 /// `nodes` is reduced by the part's nodes only when the part is read without an error.
-pub(crate) fn read(
-    bytes: &[u8],
+pub(crate) fn read<'b>(
+    bytes: impl Into<Cow<'b, [u8]>>,
     limits: &Limits,
     entry: Option<usize>,
     nodes: &mut usize,
     mut model: impl FnMut(&Event<'_>, usize) -> Result<(), Error>,
 ) -> Result<Document, Error> {
+    let bytes = bytes.into();
     if bytes.len() > limits.max_metadata_size {
         return Err(LimitError::MetadataTooLarge {
             entry,
@@ -48,7 +63,10 @@ pub(crate) fn read(
     }
     let xml_limits = xml_limits(limits);
     let refused = |error: bayan_xml::Error| refusal(error, entry, limits);
-    let source = Source::new(bytes, &xml_limits).map_err(refused)?;
+    let source = Source::new(&bytes, &xml_limits)
+        .map_err(refused)?
+        .into_owned();
+    drop(bytes);
     let mut reader = Reader::new(&source, &xml_limits);
     let mut budget = *nodes;
     // How many elements are open around the current event.
@@ -77,8 +95,8 @@ pub(crate) fn read(
     }
     *nodes = budget;
     Ok(Document {
-        text: source.text().to_owned(),
         encoding: source.encoding(),
+        text: source.into_text(),
     })
 }
 
@@ -90,7 +108,7 @@ fn xml_limits(limits: &Limits) -> bayan_xml::Limits {
         max_depth: limits.max_xml_depth,
         max_attributes: limits.max_xml_attributes,
         max_name_length: limits.max_xml_name_length,
-        // Every namespace that a part declares takes an attribute, a node, so the node budget bounds them already; and bayan-xml keeps each namespace name once, however many elements use it, and however long it is within the part's size.
+        // Every namespace that a part declares takes an attribute, a node, so the node budget bounds them already. However many elements use a namespace, bayan-xml keeps its name only as a piece of the part's text; a name that it had to copy, one that holds a line break or a character reference for example, it keeps as two copies until the part has been read, which the documented memory bound counts.
         max_namespaces: limits.max_xml_nodes,
         max_namespace_name_length: limits.max_metadata_size,
         // The plain reader does not read Markup Compatibility attributes.
@@ -507,6 +525,32 @@ mod tests {
             error_of(&[0xFF, 0xFE, 0x00, 0xD8, 0x3C, 0x00]),
             XmlErrorKind::InvalidEncoding
         );
+    }
+
+    #[test]
+    fn keeps_the_very_text_that_was_read() {
+        // The document's text is the text that the events were read from, moved and not copied, so that a part's text is never in memory twice when its model is complete.
+        let text = "<a>é中</a>";
+        for encoding in [
+            Encoding::Utf8 { bom: false },
+            Encoding::Utf8 { bom: true },
+            Encoding::Utf16Le,
+            Encoding::Utf16Be,
+        ] {
+            let bytes = encode(text, encoding);
+            let mut seen = None;
+            let mut nodes = usize::MAX;
+            let document = read(bytes, &Limits::default(), None, &mut nodes, |event, _| {
+                if let Event::Text(run) = event {
+                    seen = Some((run.value().as_ptr(), run.span()));
+                }
+                Ok(())
+            })
+            .unwrap();
+            let (place, span) = seen.unwrap();
+            let kept = document.text.get(span).unwrap();
+            assert_eq!(kept.as_ptr(), place, "{encoding:?}");
+        }
     }
 
     #[test]

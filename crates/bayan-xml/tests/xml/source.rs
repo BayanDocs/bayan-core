@@ -52,6 +52,54 @@ fn reads_utf16_in_both_byte_orders() {
 }
 
 #[test]
+fn outlives_the_bytes_it_was_decoded_from() {
+    let text = "<?xml version=\"1.0\" standalone=\"yes\"?><a>é中\u{1F600}</a>";
+    let with_mark = [b"\xEF\xBB\xBF".as_slice(), text.as_bytes()].concat();
+    for bytes in [
+        text.as_bytes().to_vec(),
+        with_mark,
+        utf16(text, true),
+        utf16(text, false),
+    ] {
+        let source = Source::new(&bytes, &Limits::default()).unwrap();
+        let encoding = source.encoding();
+        let declaration = source.declaration().cloned();
+        let decoded = source.text().as_ptr();
+        let source: Source<'static> = source.into_owned();
+        // UTF-16 text is a copy of its own already, which is moved; UTF-8 text was borrowed from the bytes.
+        let moved = matches!(encoding, Encoding::Utf16Le | Encoding::Utf16Be);
+        assert_eq!(source.text().as_ptr() == decoded, moved, "{encoding:?}");
+        drop(bytes);
+        assert_eq!(source.text(), text);
+        assert_eq!(source.encoding(), encoding);
+        assert!(declaration.is_some());
+        assert_eq!(source.declaration(), declaration.as_ref());
+    }
+}
+
+#[test]
+fn gives_its_text_away() {
+    let text = "<a>é中\u{1F600}</a>";
+    // Text that is a copy of its own is moved, not copied again.
+    let source = Source::new(text.as_bytes(), &Limits::default())
+        .unwrap()
+        .into_owned();
+    let place = source.text().as_ptr();
+    let given = source.into_text();
+    assert_eq!(given, text);
+    assert_eq!(given.as_ptr(), place);
+    let bytes = utf16(text, true);
+    let source = Source::new(&bytes, &Limits::default()).unwrap();
+    let place = source.text().as_ptr();
+    let given = source.into_text();
+    assert_eq!(given, text);
+    assert_eq!(given.as_ptr(), place);
+    // Text borrowed from the bytes is copied.
+    let source = Source::new(text.as_bytes(), &Limits::default()).unwrap();
+    assert_eq!(source.into_text(), text);
+}
+
+#[test]
 fn refuses_input_larger_than_the_limit() {
     let limits = Limits {
         max_size: 8,

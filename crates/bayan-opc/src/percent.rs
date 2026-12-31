@@ -114,6 +114,15 @@ fn upper_hex_digit(nibble: u8) -> char {
     })
 }
 
+/// `%xy`, the percent-encoded form of `byte`, with lower-case hexadecimal digits.
+pub(crate) fn encode_byte(byte: u8) -> [u8; 3] {
+    let digit = |nibble| match nibble {
+        0..=9 => b'0' + nibble,
+        _ => b'a' + (nibble - 10),
+    };
+    [b'%', digit(byte >> 4), digit(byte & 0x0F)]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,6 +135,13 @@ mod tests {
                 .into_iter()
                 .collect();
             assert_eq!(written, expected);
+        }
+    }
+
+    #[test]
+    fn encodes_every_byte_with_lower_case_digits() {
+        for byte in 0..=u8::MAX {
+            assert_eq!(encode_byte(byte), format!("%{byte:02x}").as_bytes());
         }
     }
 
