@@ -349,6 +349,35 @@ fn removes_a_part_with_its_relationships_and_override() {
 }
 
 #[test]
+fn frees_the_name_of_a_removed_part() {
+    // Once a part is removed, the writer has no part of that name: none can get relationships under it, and a new part can take it, also spelled in another case.
+    let package = open(FIXTURES[4].1);
+    let item = PartName::new("/customXml/item1.xml").unwrap();
+    let source = RelationshipSource::Part(item.clone());
+    let mut writer = PackageWriter::from_package(&package);
+    assert!(writer.contains(&item));
+    assert!(writer.contains(&source.relationships_part()));
+    writer.remove_part(&item).unwrap();
+    assert!(!writer.contains(&item));
+    assert!(!writer.contains(&source.relationships_part()));
+    assert!(matches!(
+        writer.relationships_mut(&source),
+        Err(bayan_opc::Error::Package(
+            bayan_opc::PackageError::PartNotFound
+        ))
+    ));
+    let again = PartName::new("/CustomXml/Item1.xml").unwrap();
+    writer
+        .add_part(&again, "application/xml", b"<a/>".to_vec())
+        .unwrap();
+    assert!(writer.contains(&item));
+    let written = writer.finish().unwrap();
+    let reopened = open(&written);
+    assert_eq!(reopened.read_part(&item).unwrap(), b"<a/>");
+    assert!(reopened.relationships(&source).is_none());
+}
+
+#[test]
 fn keeps_the_relationships_of_a_part_that_does_not_exist() {
     // A relationships part whose source part is missing is read like every other one, so that a package that one of them makes invalid is refused when it is opened, and its relationships are found by the name of the missing part, in any case.
     let mut zip = ZipWriter::new();
