@@ -13,6 +13,9 @@ pub use write::ZipWriter;
 
 pub use crc32::crc32;
 
+use core::cmp::Ordering;
+
+use crate::ignore_case::common_beginning;
 use crate::percent;
 
 /// How an entry's data is stored. These are the only two methods packages may use (ECMA-376 Part 2 §7.3.6).
@@ -124,6 +127,81 @@ pub(crate) fn equivalence_key(name: &str) -> String {
     key
 }
 
+/// How the [`equivalence_key`]s of two names compare, found on the names themselves: nothing here copies a name, because an archive may hold ten thousand names of a kilobyte each.
+pub(crate) fn compare_keys(left: &str, right: &str) -> Ordering {
+    // What a byte becomes in the key does not depend on the bytes around it, so what both names spell alike can be left out, also when that ends inside a character or a percent-encoded sequence.
+    let after = |name, length| <[u8]>::get(name, length..).unwrap_or_default();
+    let (mut left, mut right) = (left.as_bytes(), right.as_bytes());
+    loop {
+        let same = common_beginning(left, right);
+        (left, right) = (after(left, same), after(right, same));
+        if starts_with_encoded(right, left) {
+            (left, right) = (after(left, 1), after(right, 3));
+        } else if starts_with_encoded(left, right) {
+            (left, right) = (after(left, 3), after(right, 1));
+        } else {
+            // Here the keys differ within the next three bytes, or a name ends.
+            return key_bytes(left).cmp(key_bytes(right));
+        }
+    }
+}
+
+/// Whether `encoded` starts with the percent-encoded form of the byte that `raw` starts with, which is beyond ASCII.
+fn starts_with_encoded(encoded: &[u8], raw: &[u8]) -> bool {
+    raw.first()
+        .is_some_and(|&byte| !byte.is_ascii() && percent::encoded_byte(encoded, 0) == Some(byte))
+}
+
+/// The bytes of the [`equivalence_key`] of `name`, one after the other: three for each byte beyond ASCII, and one for each other byte.
+fn key_bytes(name: &[u8]) -> impl Iterator<Item = u8> {
+    name.iter().flat_map(|&byte| {
+        let (written, length) = if byte.is_ascii() {
+            ([byte.to_ascii_lowercase(), 0, 0], 1)
+        } else {
+            (percent::encode_byte(byte), 3)
+        };
+        written.into_iter().take(length)
+    })
+}
+
+/// An entry name while the reader looks for equivalent ones: two are equal exactly when their [`equivalence_key`]s are.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct EquivalentName<'a> {
+    /// A hash of the key, FNV-1a, by which names are ordered first, because comparing two numbers is much faster than comparing two names. Names whose hashes are equal although their keys differ, which someone can make on purpose, are told apart by the keys, only more slowly.
+    hash: u64,
+    name: &'a str,
+}
+
+impl<'a> EquivalentName<'a> {
+    /// `name`, ready to be compared.
+    pub(crate) fn new(name: &'a str) -> Self {
+        let hash = key_bytes(name.as_bytes()).fold(0xCBF2_9CE4_8422_2325, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01B3)
+        });
+        Self { hash, name }
+    }
+}
+
+impl PartialEq for EquivalentName<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for EquivalentName<'_> {}
+
+impl PartialOrd for EquivalentName<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for EquivalentName<'_> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        (self.hash.cmp(&other.hash)).then_with(|| compare_keys(self.name, other.name))
+    }
+}
+
 /// The little-endian `u16` at `at`, if the input is long enough.
 fn u16_at(data: &[u8], at: usize) -> Option<u16> {
     let bytes = data.get(at..at.checked_add(2)?)?;
@@ -144,7 +222,10 @@ fn u64_at(data: &[u8], at: usize) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
+    use crate::ignore_case::every_sequence;
 
     #[test]
     fn accepts_ordinary_names_and_folders() {
@@ -185,6 +266,70 @@ mod tests {
         ] {
             assert_eq!(check_name(name), None, "{name:?}");
         }
+    }
+
+    /// Every short name of what the key treats in its own way: a letter in both cases and a character between them, a character beyond ASCII, its percent-encoded bytes, one in each case, and a percent sign alone.
+    fn short_names() -> Vec<String> {
+        every_sequence(&["a", "A", "_", "é", "%c3", "%A9", "%"], 3)
+    }
+
+    #[test]
+    fn compares_names_without_their_keys_as_the_keys_compare() {
+        let names = short_names();
+        let keys: Vec<String> = names.iter().map(|name| equivalence_key(name)).collect();
+        for (left, left_key) in names.iter().zip(&keys) {
+            for (right, right_key) in names.iter().zip(&keys) {
+                let expected = left_key.cmp(right_key);
+                assert_eq!(compare_keys(left, right), expected, "{left:?} {right:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn compares_names_that_begin_alike_however_long_their_beginning() {
+        let endings = every_sequence(&["a", "B", "%C3%A9", "é", "É"], 2);
+        for length in 0..40 {
+            let beginning: String = "wORd/média%20".chars().cycle().take(length).collect();
+            let other_beginning = beginning.to_ascii_uppercase();
+            for left in &endings {
+                for right in &endings {
+                    let left = format!("{beginning}{left}");
+                    let right = format!("{other_beginning}{right}");
+                    assert_eq!(
+                        compare_keys(&left, &right),
+                        equivalence_key(&left).cmp(&equivalence_key(&right)),
+                        "{left:?} {right:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn finds_exactly_the_equivalent_names_equal() {
+        let names = short_names();
+        for left in &names {
+            for right in &names {
+                let equivalent = equivalence_key(left) == equivalence_key(right);
+                let (one, other) = (EquivalentName::new(left), EquivalentName::new(right));
+                assert_eq!(one == other, equivalent, "{one:?} {other:?}");
+                assert_eq!(one.cmp(&other).is_eq(), equivalent, "{one:?} {other:?}");
+                // The hash alone tells these names apart, so that names rarely need to be compared.
+                assert_eq!(one.hash == other.hash, equivalent, "{one:?} {other:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn tells_names_apart_whose_hashes_are_equal() {
+        // Someone can choose names so that their hashes are equal: the names themselves then decide.
+        let hash = 1;
+        let names = ["b", "a", "A", "%C3", "é"].map(|name| EquivalentName { hash, name });
+        let mut sorted = names;
+        sorted.sort();
+        assert_eq!(sorted.map(|name| name.name), ["%C3", "é", "a", "A", "b"]);
+        let distinct: BTreeSet<_> = names.into_iter().collect();
+        assert_eq!(distinct.len(), 4);
     }
 
     #[test]

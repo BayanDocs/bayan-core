@@ -94,6 +94,7 @@ pub mod compound_file;
 pub mod content_types;
 pub mod core_properties;
 mod error;
+mod ignore_case;
 mod limits;
 mod metadata_xml;
 mod package;
