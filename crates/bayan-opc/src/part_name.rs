@@ -36,6 +36,15 @@ impl PartName {
         }
     }
 
+    /// The part name that `path`, the path a relationship's target resolves to ([`RelationshipSource::resolve_path`]), spells: its percent-encoded characters decoded where part names hold them as themselves, as in [`PartName::from_zip_name`].
+    ///
+    /// # Errors
+    ///
+    /// A [`PartNameError`] if the result is not a valid part name.
+    pub(crate) fn from_path(path: &str) -> Result<PartName, PartNameError> {
+        PartName::new(&percent::decode_ucschar(path))
+    }
+
     /// The part name of a ZIP entry name: the characters that part names hold as themselves percent-decoded (`é` for `%C3%A9`, but `%C2%80` stays as it is) and a slash added in front (§7.3.5).
     ///
     /// # Errors
@@ -179,12 +188,20 @@ impl RelationshipSource {
     ///
     /// [`TargetError::NotRelative`] if the target has a scheme (`http:`, `file:`, `C:`) or an authority (`//server`), [`TargetError::Empty`] if it refers to the source itself, and [`TargetError::InvalidPartName`] if the result is not a valid part name.
     pub fn resolve(&self, target: &str) -> Result<PartName, TargetError> {
+        PartName::from_path(&self.resolve_path(target)?).map_err(TargetError::InvalidPartName)
+    }
+
+    /// The path that `target` resolves to ([`RelationshipSource::resolve`]), before it is decoded and checked as a part name ([`PartName::from_path`]). While it is made, one copy of the path is in memory, not more: a target can be nearly as long as the largest metadata part.
+    ///
+    /// # Errors
+    ///
+    /// [`TargetError::NotRelative`] and [`TargetError::Empty`] as [`RelationshipSource::resolve`] gives them.
+    pub(crate) fn resolve_path(&self, target: &str) -> Result<String, TargetError> {
         let base = match self {
             RelationshipSource::Package => "/",
             RelationshipSource::Part(part) => part.as_str(),
         };
-        let path = resolve_reference(base, target)?;
-        PartName::new(&percent::decode_ucschar(&path)).map_err(TargetError::InvalidPartName)
+        resolve_reference(base, target)
     }
 }
 
@@ -215,50 +232,55 @@ fn resolve_reference(base: &str, reference: &str) -> Result<String, TargetError>
         merged.push_str(path);
         merged
     };
-    Ok(remove_dot_segments(&merged))
+    Ok(remove_dot_segments(merged))
 }
 
 /// RFC 3986 §5.2.4: removes `.` and `..` segments from an absolute path; a `..` at the root stays at the root.
-fn remove_dot_segments(path: &str) -> String {
-    let mut input = path;
-    let mut output = String::with_capacity(path.len());
-    while !input.is_empty() {
-        if let Some(rest) = input.strip_prefix("../") {
-            input = rest;
-        } else if let Some(rest) = input.strip_prefix("./") {
-            input = rest;
-        } else if let Some(rest) = input
-            .strip_prefix("/.")
-            .filter(|rest| rest.starts_with('/'))
-        {
-            // `/./…` becomes `/…`.
-            input = rest;
-        } else if input == "/." {
-            input = "/";
-        } else if let Some(rest) = input
-            .strip_prefix("/..")
-            .filter(|rest| rest.is_empty() || rest.starts_with('/'))
-        {
-            // `/../…` becomes `/…`, and `/..` becomes `/`.
-            input = if rest.is_empty() { "/" } else { rest };
-            let cut = output.rfind('/').unwrap_or_default();
-            output.truncate(cut);
-        } else if input == "." || input == ".." {
-            input = "";
-        } else {
-            // Move the first segment, with its leading slash if it has one, to the output.
-            let start = usize::from(input.starts_with('/'));
-            let end = input
-                .get(start..)
-                .and_then(|rest| rest.find('/'))
-                .map_or(input.len(), |slash| start + slash);
-            // `end` is the position of a slash or the end of the text, a boundary of a character either way, so the split always succeeds; were it ever to fail, the rest would move as one segment, which still ends the loop.
-            let (segment, rest) = input.split_at_checked(end).unwrap_or((input, ""));
-            output.push_str(segment);
-            input = rest;
+///
+/// It works in the memory of `path` itself: what stays of the path moves to its beginning, over what has been read.
+fn remove_dot_segments(path: impl Into<String>) -> String {
+    let mut path = path.into().into_bytes();
+    // `path[..kept]` is the output so far and `path[read..]` the input that is left; `kept` never passes `read`, because every segment that moves to the output leaves the input too.
+    let mut kept = 0;
+    let mut read = 0;
+    loop {
+        let input = path.get(read..).unwrap_or_default();
+        match input {
+            [b'.', b'.', b'/', ..] => read += 3,
+            // `./…` becomes `…`, and `/./…` becomes `/…`.
+            [b'.', b'/', ..] | [b'/', b'.', b'/', ..] => read += 2,
+            // `/.` becomes `/`.
+            b"/." => path.truncate(read + 1),
+            [b'/', b'.', b'.', rest @ ..] if rest.is_empty() || rest.starts_with(b"/") => {
+                // `/../…` becomes `/…`, and `/..` becomes `/`.
+                if rest.is_empty() {
+                    path.truncate(read + 1);
+                } else {
+                    read += 3;
+                }
+                let output = path.get(..kept).unwrap_or_default();
+                kept = output
+                    .iter()
+                    .rposition(|&byte| byte == b'/')
+                    .unwrap_or_default();
+            }
+            b"" | b"." | b".." => break,
+            _ => {
+                // Move the first segment, with its leading slash if it has one, to the output.
+                let mut rest = input.iter().skip(1);
+                let segment = rest
+                    .position(|&byte| byte == b'/')
+                    .map_or(input.len(), |slash| slash + 1);
+                // This cannot panic: the segment ends within the path, and it moves towards the beginning or stays where it is.
+                path.copy_within(read..read + segment, kept);
+                kept += segment;
+                read += segment;
+            }
         }
     }
-    output
+    path.truncate(kept);
+    // Only whole segments moved, and they begin and end at a slash or at an end of the path, so the bytes are still UTF-8. Were they ever not, the path would become empty, which no part name is.
+    String::from_utf8(path).unwrap_or_default()
 }
 
 /// Checks `name` against the part name grammar of §6.2.2.2.
@@ -744,6 +766,31 @@ mod tests {
             shorter = longest;
         }
         assert_eq!(paths.len(), 21_845);
+        for path in &paths {
+            assert_eq!(
+                remove_dot_segments(path),
+                remove_dot_segments_before(path),
+                "{path:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn removes_dot_segments_in_place_as_before() {
+        // Every path of one to six of these segments, the first one empty in an absolute path: 6 + 36 + … + 46,656 = 55,986 paths, in which segments of different lengths move over what was removed before them.
+        let segments = ["", ".", "..", "a", "é中", "..b"];
+        let mut paths = segments.map(str::to_owned).to_vec();
+        let mut shorter = 0;
+        for _ in 1..6 {
+            let longest = paths.len();
+            for index in shorter..longest {
+                for segment in segments {
+                    paths.push(format!("{}/{segment}", paths[index]));
+                }
+            }
+            shorter = longest;
+        }
+        assert_eq!(paths.len(), 55_986);
         for path in &paths {
             assert_eq!(
                 remove_dot_segments(path),

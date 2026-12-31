@@ -6,8 +6,8 @@
 
 use bayan_opc::zip::ZipArchive;
 use bayan_opc::{
-    Error, LimitError, Limits, Package, PackageError, PartName, RelationshipsError, XmlErrorKind,
-    ZipError,
+    CorePropertiesError, Error, LimitError, Limits, Package, PackageError, PartName,
+    RelationshipsError, XmlErrorKind, ZipError,
 };
 
 use craft::{Archive, Descriptor, Item, Symbol};
@@ -1644,6 +1644,87 @@ fn reads_core_properties_within_what_opening_left() {
         title(&bytes, &total(metadata - 1)),
         Err(Error::Limit(LimitError::MetadataTotalTooLarge { .. }))
     ));
+}
+
+#[test]
+fn finds_the_core_properties_by_the_name_their_target_resolves_to() {
+    // A target can be nearly as long as the largest metadata part and still name a part: with segments that `.` and `..` remove again, or with every character of the longest name percent-encoded, which takes three times its bytes.
+    let core_type =
+        "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties";
+    let core: &[u8] = b"<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:title>T</dc:title></cp:coreProperties>";
+    // The title of a package whose core properties part is the entry `name`, with these relationships.
+    let title = |name: &str, relationships: &str| {
+        let rels = format!(
+            "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{relationships}</Relationships>"
+        );
+        let mut items = package_items();
+        items.push(Item::stored("_rels/.rels", rels.as_bytes()));
+        items.push(Item::stored(name, core));
+        let bytes = Archive::new(items).build();
+        let package = Package::open(&bytes, &Limits::default()).unwrap();
+        package
+            .core_properties()
+            .map(|properties| properties.map(|properties| properties.title.unwrap()))
+    };
+    let relationship =
+        |target: &str| format!("<Relationship Id=\"c\" Type=\"{core_type}\" Target=\"{target}\"/>");
+    let found = Ok(Some("T".to_owned()));
+    for target in [
+        "docProps/core.xml".to_owned(),
+        "/docProps/core.xml".to_owned(),
+        "DOCPROPS/Core.XML?query#fragment".to_owned(),
+        "../docProps/x/./.././core.xml".to_owned(),
+        "x/../".repeat(20_000) + "docProps/core.xml",
+        "中".repeat(100_000) + "/../docProps/core.xml",
+    ] {
+        assert_eq!(
+            title("docProps/core.xml", &relationship(&target)),
+            found,
+            "a target of {} bytes",
+            target.len()
+        );
+    }
+    for (longest, encoded) in [
+        ("é".repeat(512), "%C3%A9".repeat(512)),
+        ("中".repeat(341) + "a", "%E4%B8%AD".repeat(341) + "A"),
+    ] {
+        assert_eq!(longest.len(), Limits::default().max_name_length);
+        for target in [&longest, &encoded, &format!("x/../{encoded}")] {
+            assert_eq!(title(&longest, &relationship(target)), found);
+        }
+    }
+
+    let error = |error| Err(Error::Package(PackageError::CoreProperties(error)));
+    for target in [
+        String::new(),
+        "docProps/none.xml".to_owned(),
+        "docProps/".to_owned(),
+        "docProps/core.xml/.".to_owned(),
+        "docProps core.xml".to_owned(),
+        "http://example.com/docProps/core.xml".to_owned(),
+        "中".repeat(100_000),
+        "%E4%B8%AD".repeat(30_000),
+        "a/".repeat(100_000) + "docProps/core.xml",
+    ] {
+        assert_eq!(
+            title("docProps/core.xml", &relationship(&target)),
+            error(CorePropertiesError::MissingPart),
+            "a target of {} bytes",
+            target.len()
+        );
+    }
+    let external = relationship("docProps/core.xml").replace("/>", " TargetMode=\"External\"/>");
+    assert_eq!(
+        title("docProps/core.xml", &external),
+        error(CorePropertiesError::MissingPart)
+    );
+    let two = relationship("docProps/core.xml")
+        + &relationship("docProps/core.xml").replace("Id=\"c\"", "Id=\"d\"");
+    assert_eq!(
+        title("docProps/core.xml", &two),
+        error(CorePropertiesError::MultipleCoreProperties)
+    );
+    assert_eq!(title("docProps/core.xml", ""), Ok(None));
 }
 
 /// A relationships part holding `count` tiny elements from another namespace.

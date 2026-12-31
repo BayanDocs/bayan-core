@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use crate::content_types::{self, ContentTypes};
 use crate::core_properties::{self, CoreProperties};
 use crate::part_name::{PartName, RelationshipSource};
-use crate::relationships::{self, Relationships, Target};
+use crate::relationships::{self, Relationships, TargetMode};
 use crate::zip::{ZipArchive, ZipWriter};
 use crate::{CorePropertiesError, Error, LimitError, Limits, PackageError, RelationshipsError};
 
@@ -186,21 +186,29 @@ impl<'a> Package<'a> {
         if found.next().is_some() {
             return Err(invalid(CorePropertiesError::MultipleCoreProperties));
         }
-        let target = relationship
-            .resolve(&RelationshipSource::Package)
-            .map_err(|_| invalid(CorePropertiesError::MissingPart))?;
-        let Target::Part(name) = target else {
-            return Err(invalid(CorePropertiesError::MissingPart));
+        let part = match relationship.target_mode() {
+            TargetMode::Internal => self.part_at(relationship.target()),
+            TargetMode::External => None,
         };
-        let part = self
-            .find(&name)
-            .ok_or(invalid(CorePropertiesError::MissingPart))?;
+        let part = part.ok_or(invalid(CorePropertiesError::MissingPart))?;
         // Read on demand, after opening, within what opening left of the two budgets that all the metadata parts of a package share, core properties included, so that opening a package and reading its core properties take no more memory together than the budgets allow.
         let mut metadata_size = self.metadata_size;
         let bytes = read_metadata(&self.zip, part.entry, &self.limits, &mut metadata_size)?;
         let mut nodes = self.nodes_left;
         CoreProperties::parse_entry(bytes.into(), &self.limits, Some(part.entry), &mut nodes)
             .map(Some)
+    }
+
+    /// The part that `target`, the target of an internal relationship of the package, names, if there is one.
+    ///
+    /// A target can be nearly as long as the largest metadata part, so a path that is too long for the name of any part is not copied twice more, to decode it and to make a part name of it. A part's name is at most a slash longer than its entry's, which has at most [`Limits::max_name_length`] bytes, and a path that percent-encodes characters of a name is at most three times as long as the name.
+    fn part_at(&self, target: &str) -> Option<&Part> {
+        let path = RelationshipSource::Package.resolve_path(target).ok()?;
+        let longest_name = self.limits.max_name_length.saturating_add(1);
+        if path.len() > longest_name.saturating_mul(3) {
+            return None;
+        }
+        self.find(&PartName::from_path(&path).ok()?)
     }
 
     /// The ZIP container, for access to individual entries.
